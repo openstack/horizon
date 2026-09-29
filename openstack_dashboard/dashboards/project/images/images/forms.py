@@ -20,6 +20,8 @@
 Views for managing images.
 """
 
+import re
+
 from django.conf import settings
 from django.core import validators
 from django.forms import ValidationError
@@ -45,6 +47,90 @@ IMAGE_RO_PROPERTIES = {
     'stores',
     'os_hidden',
 }
+
+# Array metadata is stored as "<operator> value-1,value-2".  The operator
+# selector is rendered next to the multiselect widget and submitted as a
+# separate field with this prefix so it is not mistaken for metadata.
+MULTI_OPERATOR_PREFIX = '__operator__'
+DEFAULT_MULTI_OPERATOR = '<in>'
+
+
+def split_multiselect_value(value):
+    """Split an array metadata value into its operator and values.
+
+    Glance stores array metadata as ``"<operator> value-1,value-2"``.  Older
+    images (and hand-crafted values) may not have the operator prefix, so an
+    unprefixed value is treated as a plain comma-separated list.
+    """
+    if isinstance(value, (list, tuple)):
+        return None, list(value)
+
+    if value is None:
+        return None, []
+
+    value = str(value)
+    match = re.match(r'^(<[^>]+>)\s+(.*)$', value)
+    if match:
+        return match.group(1), [v for v in match.group(2).split(',') if v]
+
+    return None, [v for v in value.split(',') if v]
+
+
+def enum_choices_with_value(choices, value):
+    """Return enum choices with an existing value added if necessary.
+
+    An unset optional enum gets an empty choice first, matching the empty
+    option AngularJS adds to a required select with no selected value.
+    """
+    choices = list(choices)
+    if value in (None, ''):
+        if '' not in choices:
+            choices.insert(0, '')
+    elif value not in choices:
+        choices.append(value)
+    return choices
+
+
+def _metadata_sort_key(value):
+    return (value or '').casefold()
+
+
+def sort_metadata_namespaces(namespaces):
+    """Sort metadata definitions like the AngularJS metadata tree.
+
+    Namespaces are sorted by display name, and their properties and objects
+    are sorted together by label.  Properties of each object are sorted too.
+    """
+    result = []
+    for namespace in namespaces:
+        namespace = dict(namespace)
+        children = []
+        for name, info in (namespace.get('properties') or {}).items():
+            children.append({
+                'kind': 'property',
+                'name': name,
+                'property': info,
+                'sort_key': _metadata_sort_key(info.get('title') or name),
+            })
+        for obj in namespace.get('objects') or []:
+            obj = dict(obj)
+            obj['properties'] = dict(sorted(
+                (obj.get('properties') or {}).items(),
+                key=lambda item: _metadata_sort_key(
+                    item[1].get('title') or item[0]),
+            ))
+            children.append({
+                'kind': 'object',
+                'name': obj.get('name', ''),
+                'object': obj,
+                'sort_key': _metadata_sort_key(obj.get('name')),
+            })
+        children.sort(key=lambda child: child['sort_key'])
+        namespace['children'] = children
+        result.append(namespace)
+    result.sort(key=lambda ns: _metadata_sort_key(
+        ns.get('display_name') or ns.get('namespace')))
+    return result
 
 
 class ImageURLField(forms.URLField):
@@ -452,62 +538,142 @@ class MetaNumberWidget(MetaPlainWidget):
     template = 'project/images/images/meta_number_widget.html'
 
 
+class MetaMultiWidget(MetaPlainWidget):
+    template = 'project/images/images/meta_multi_widget.html'
+
+    def __init__(self, info, breadcrumb, initial, *args, **kwargs):
+        super().__init__(info, breadcrumb, initial, *args, **kwargs)
+        self.operators = list(
+            info.get('operators') or [DEFAULT_MULTI_OPERATOR])
+        operator, _values = split_multiselect_value(initial)
+        if operator and operator not in self.operators:
+            # Keep operators that were set by an older metadata definition.
+            self.operators.append(operator)
+        self.operator = operator or self.operators[0]
+
+    def set_operator(self, operator):
+        """Select an operator from the submitted form data, if valid."""
+        if operator in self.operators:
+            self.operator = operator
+
+    def value_from_datadict(self, data, files, name):
+        # A plain Widget returns only a single value, but the field is a
+        # MultipleChoiceField and needs all submitted values.
+        if hasattr(data, 'getlist'):
+            return data.getlist(name)
+        value = data.get(name)
+        if isinstance(value, (list, tuple)):
+            return list(value)
+        return [value] if value else []
+
+    def get_context_data(self, name, value, attrs):
+        context = super().get_context_data(name, value, attrs)
+        item_info = self.info.get('items') or {}
+        choices = sorted(item_info.get('enum') or self.info.get('enum') or [])
+        if isinstance(value, str):
+            _operator, values = split_multiselect_value(value)
+        else:
+            values = value or []
+        for option in values:
+            if option not in choices:
+                choices.append(option)
+        context['choices'] = choices
+        context['value'] = values
+        context['operators'] = self.operators
+        context['operator'] = self.operator
+        context['operator_name'] = MULTI_OPERATOR_PREFIX + name
+        return context
+
+
 class MetaDropdownWidget(MetaPlainWidget):
     template = 'project/images/images/meta_dropdown_widget.html'
+
+    def get_context_data(self, name, value, attrs):
+        context = super().get_context_data(name, value, attrs)
+        choices = enum_choices_with_value(
+            self.info.get('enum') or [], value)
+        if value is None:
+            # Let the user leave an optional enum property unset.
+            value = ''
+        context['choices'] = choices
+        context['value'] = value
+        return context
 
 
 class MetaBooleanWidget(MetaPlainWidget):
     template = 'project/images/images/meta_boolean_widget.html'
+
+    def get_context_data(self, name, value, attrs):
+        context = super().get_context_data(name, value, attrs)
+        if value is None:
+            value = 'false'
+        elif isinstance(value, bool):
+            value = 'true' if value else 'false'
+        else:
+            value = str(value).lower()
+            if value not in ('true', 'false'):
+                value = 'false'
+        context['value'] = value
+        return context
 
 
 class ImageMetadataForm(forms.SelfHandlingForm):
     image_id = forms.CharField(widget=forms.HiddenInput())
 
     def __init__(self, request, namespaces, initial, *args, **kwargs):
+        initial = dict(initial or {})
         super().__init__(request, *args, initial=initial, **kwargs)
         for namespace in namespaces:
+            namespace_label = (
+                namespace.get('display_name') or namespace['namespace'])
             for name, info in namespace.get('properties', {}).items():
+                title = info.get('title') or name
                 field = self.get_field(
                     info,
-                    " \u203A ".join((
-                        namespace['namespace'],
-                        info['title'],
-                    )),
+                    " \u203A ".join((namespace_label, title)),
                     initial.get(name),
+                    readonly=name in IMAGE_RO_PROPERTIES,
                 )
-                self.fields[name] = field
+                self._add_field(name, field, initial.get(name))
             for obj in namespace.get('objects', []):
                 for name, info in obj.get('properties', {}).items():
+                    title = info.get('title') or name
                     field = self.get_field(
                         info,
                         " \u203A ".join((
-                            namespace['namespace'],
+                            namespace_label,
                             obj['name'],
-                            info['title'],
+                            title,
                         )),
                         initial.get(name),
+                        readonly=name in IMAGE_RO_PROPERTIES,
                     )
-                    self.fields[name] = field
+                    self._add_field(name, field, initial.get(name))
         # Add any custom fields that were there initially.
         for name, value in initial.items():
             if name in self.fields:
                 continue
             field = self.get_field(
                 {'type': 'string'},
-                "custom",
+                name,
                 initial.get(name),
+                readonly=name in IMAGE_RO_PROPERTIES,
             )
-            self.fields[name] = field
+            self._add_field(name, field, initial.get(name))
         # Add any custom fields that were added by user
         for name, values in request.POST.items():
             if name in self.fields:
                 continue
             if name == 'csrfmiddlewaretoken':
                 continue
+            if name.startswith(MULTI_OPERATOR_PREFIX):
+                # The operator select belongs to a multiselect field.
+                continue
             field = self.get_field(
                 {'type': 'string'},
-                "custom",
+                name,
                 None,
+                readonly=name in IMAGE_RO_PROPERTIES,
             )
             self.fields[name] = field
         # Enabled the fields that the user submitted
@@ -515,22 +681,106 @@ class ImageMetadataForm(forms.SelfHandlingForm):
             for name, field in self.fields.items():
                 field.disabled = name not in request.POST
                 field.widget.disabled = field.disabled
+                if isinstance(field.widget, MetaMultiWidget):
+                    field.widget.set_operator(
+                        request.POST.get(MULTI_OPERATOR_PREFIX + name))
+        # The AngularJS metadata tree sorts the existing metadata by
+        # property name.
+        self.order_fields(sorted(self.fields, key=_metadata_sort_key))
 
-    def get_field(self, info, breadcrumb, initial):
+    def _add_field(self, name, field, initial):
+        self.fields[name] = field
+        info = field.widget.info
+        default = info.get('default')
+        if isinstance(field.widget, MetaMultiWidget):
+            # A MultipleChoiceField expects a list of selected values.  The
+            # raw image property contains the operator and a comma-separated
+            # list, so separate them here.
+            if initial is not None:
+                _operator, values = split_multiselect_value(initial)
+                self.initial[name] = values
+            elif default is not None:
+                operator, values = split_multiselect_value(default)
+                field.initial = values
+                if operator:
+                    field.widget.set_operator(operator)
+        elif isinstance(field.widget, MetaBooleanWidget):
+            # Boolean fields use lowercase "true"/"false" choices.  Normalize
+            # the initial value so disabled fields also pass validation.
+            value = initial if initial is not None else default
+            if value is not None:
+                normalized = (
+                    'true' if str(value).lower() == 'true' else 'false')
+                if initial is not None:
+                    self.initial[name] = normalized
+                else:
+                    field.initial = normalized
+        elif initial is None and default is not None:
+            # Match the AngularJS metadata tree, which shows the metadata
+            # definition's default value when a property is added.
+            field.initial = default
+
+    def get_field(self, info, breadcrumb, initial, readonly=False):
         """Creates the correct kind of field for the given property."""
 
         property_type = info.get('type', 'string')
         field = forms.CharField
+        args = {}
         if property_type == 'boolean' or isinstance(initial, bool):
-            widget = MetaBooleanWidget(info, breadcrumb, initial)
+            field = forms.TypedChoiceField
+            widget = MetaBooleanWidget(
+                info, breadcrumb, initial, readonly=readonly)
+            args.update(
+                choices=[('true', _("true")), ('false', _("false"))],
+                empty_value='false',
+                coerce=lambda x: (
+                    'true' if str(x).lower() == 'true' else 'false'),
+            )
         elif property_type == 'integer' or isinstance(initial, int):
-            widget = MetaNumberWidget(info, breadcrumb, initial)
+            widget = MetaNumberWidget(
+                info, breadcrumb, initial, readonly=readonly)
+        elif property_type == 'array':
+            item_info = info.get('items') or {}
+            choices = sorted(
+                item_info.get('enum') or info.get('enum') or [])
+            if choices:
+                # Keep values that are already set on the image even if the
+                # metadata definition no longer lists them.
+                _operator, values = split_multiselect_value(initial)
+                for value in values:
+                    if value not in choices:
+                        choices.append(value)
+                args['choices'] = [(choice, choice) for choice in choices]
+                field = forms.MultipleChoiceField
+                widget = MetaMultiWidget(
+                    info, breadcrumb, initial, readonly=readonly)
+            else:
+                widget = MetaPlainWidget(
+                    info, breadcrumb, initial, readonly=readonly)
         elif info.get('enum'):
-            # XXX Possibly need to also change the field type.
-            widget = MetaDropdownWidget(info, breadcrumb, initial)
+            choices = enum_choices_with_value(info['enum'], initial)
+            args['choices'] = [(choice, choice) for choice in choices]
+            field = forms.ChoiceField
+            widget = MetaDropdownWidget(
+                info, breadcrumb, initial, readonly=readonly)
         else:
-            widget = MetaPlainWidget(info, breadcrumb, initial)
-        return field(widget=widget, required=False)
+            widget = MetaPlainWidget(
+                info, breadcrumb, initial, readonly=readonly)
+        return field(widget=widget, required=False, **args)
+
+    def _clean_fields(self):
+        # Fields that were not submitted are disabled and their values are
+        # never saved.  Django would validate their initial values instead,
+        # which fails for metadata definitions whose default is not one of
+        # their enum values.
+        disabled = [field for field in self.fields.values() if field.disabled]
+        for field in disabled:
+            field.disabled = False
+        try:
+            super()._clean_fields()
+        finally:
+            for field in disabled:
+                field.disabled = True
 
     def clean(self):
         data = {}
@@ -540,8 +790,24 @@ class ImageMetadataForm(forms.SelfHandlingForm):
                 continue
             if name in IMAGE_RO_PROPERTIES:
                 continue
+            if getattr(field.widget, 'readonly', False):
+                continue
             # XXX We probably need to filter out the known image attributes.
-            data[name] = self.cleaned_data[name]
+            value = self.cleaned_data.get(name)
+            if isinstance(field.widget, MetaMultiWidget):
+                if not value:
+                    # An empty array means that the property should not be
+                    # set.  Omitting it makes handle() remove the old value.
+                    continue
+                value = ' '.join((
+                    field.widget.operator,
+                    ','.join(value),
+                ))
+            elif value is None or value == '':
+                # An empty value means that the property should not be set.
+                # Omitting it makes handle() remove the old value.
+                continue
+            data[name] = value
         return data
 
     def handle(self, request, data):
@@ -550,9 +816,14 @@ class ImageMetadataForm(forms.SelfHandlingForm):
         for name, value in self.initial.items():
             if name in data:
                 continue
-            if name in IMAGE_RO_PROPERTIES:
+            if name == 'image_id' or name in IMAGE_RO_PROPERTIES:
+                continue
+            field = self.fields.get(name)
+            if field is not None and getattr(
+                    field.widget, 'readonly', False):
                 continue
             remove_props.append(name)
         api.glance.image_update_properties(
             request, image_id, remove_props, **data)
+        messages.success(request, _('Metadata was successfully updated.'))
         return True

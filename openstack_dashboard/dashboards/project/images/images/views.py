@@ -180,14 +180,16 @@ class MetadataView(forms.ModalFormView):
         context['submit_url'] = reverse(self.submit_url, args=args)
         namespaces, _, _ = api.glance.metadefs_namespace_full_list(
             self.request, 'OS::Glance::Image')
-        context['namespaces'] = namespaces
+        context['namespaces'] = project_forms.sort_metadata_namespaces(
+            namespaces)
         return context
 
     def get_form_kwargs(self):
         kwargs = super().get_form_kwargs()
         namespaces, _, _ = api.glance.metadefs_namespace_full_list(
             self.request, 'OS::Glance::Image')
-        kwargs['namespaces'] = namespaces
+        kwargs['namespaces'] = project_forms.sort_metadata_namespaces(
+            namespaces)
         return kwargs
 
     def get_initial(self):

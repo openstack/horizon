@@ -22,6 +22,9 @@ from unittest import mock
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import InMemoryUploadedFile
+from django.forms import ChoiceField
+from django.forms import MultipleChoiceField
+from django.http import QueryDict
 from django.test.utils import override_settings
 from django.urls import reverse
 
@@ -245,6 +248,458 @@ class UpdateImageFormTests(test.ResetImageAPIVersionMixin, test.TestCase):
 
         _, kwargs = mock_image_update.call_args
         self.assertEqual(kwargs['remove_props'], ['kernel_id', 'ramdisk_id'])
+
+
+class ImageMetadataFormTests(test.TestCase):
+    namespaces = [{
+        'namespace': 'OS::Test',
+        'display_name': 'Test namespace',
+        'description': 'Test namespace',
+        'properties': {
+            'tpm_model': {
+                'title': 'TPM model',
+                'description': 'TPM model description',
+                'type': 'string',
+                'enum': ['tpm-tis', 'tpm-crb'],
+                'operators': ['<or>'],
+                'default': 'tpm-tis',
+            },
+            'tpm_version': {
+                'title': 'TPM version',
+                'type': 'string',
+                'enum': ['1.2', '2.0'],
+                'operators': ['<or>'],
+            },
+            'cpu_features': {
+                'title': 'CPU features',
+                'type': 'array',
+                'items': {
+                    'type': 'string',
+                    'enum': ['sse', 'fpu', 'mmx'],
+                },
+                'operators': ['<or>', '<all-in>'],
+            },
+            'auto_disk_config': {
+                'title': 'Auto disk config',
+                'type': 'boolean',
+            },
+        },
+    }]
+
+    def _get_form(self, initial=None, post=None):
+        initial = initial or {}
+        if post is None:
+            return forms.ImageMetadataForm(
+                self.request, self.namespaces, initial)
+        request = self.factory.post(
+            '/', post.urlencode(),
+            content_type='application/x-www-form-urlencoded')
+        return forms.ImageMetadataForm(
+            request, self.namespaces, initial, data=request.POST)
+
+    def test_metadata_namespaces_are_sorted(self):
+        namespaces = [
+            {
+                'namespace': 'OS::Z',
+                'display_name': 'Z namespace',
+                'properties': {
+                    'z_prop': {'title': 'Zulu', 'type': 'string'},
+                    'a_prop': {'title': 'Alpha', 'type': 'string'},
+                },
+                'objects': [{
+                    'name': 'Bravo object',
+                    'properties': {
+                        'c_prop': {'title': 'Charlie', 'type': 'string'},
+                        'b_prop': {'title': 'Beta', 'type': 'string'},
+                    },
+                }],
+            },
+            {
+                'namespace': 'OS::A',
+                'display_name': 'A namespace',
+                'properties': {},
+            },
+        ]
+
+        result = forms.sort_metadata_namespaces(namespaces)
+
+        self.assertEqual(
+            [namespace['display_name'] for namespace in result],
+            ['A namespace', 'Z namespace'])
+        children = result[1]['children']
+        self.assertEqual(
+            [child['name'] for child in children],
+            ['a_prop', 'Bravo object', 'z_prop'])
+        self.assertEqual(children[1]['kind'], 'object')
+        self.assertEqual(
+            list(children[1]['object']['properties']),
+            ['b_prop', 'c_prop'])
+
+    def test_existing_metadata_fields_are_sorted_by_name(self):
+        form = self._get_form()
+
+        self.assertEqual(
+            list(form.fields), sorted(form.fields, key=str.casefold))
+
+    def test_metadata_breadcrumb_uses_full_tree_path(self):
+        namespaces = [{
+            'namespace': 'OS::Test',
+            'display_name': 'Test namespace',
+            'properties': {
+                'z_prop': {'title': 'Z property', 'type': 'string'},
+            },
+            'objects': [{
+                'name': 'Object A',
+                'properties': {
+                    'b_prop': {'title': 'B property', 'type': 'string'},
+                },
+            }],
+        }]
+
+        form = forms.ImageMetadataForm(self.request, namespaces, {})
+
+        self.assertEqual(
+            form.fields['z_prop'].widget.breadcrumb,
+            'Test namespace \u203A Z property')
+        self.assertEqual(
+            form.fields['b_prop'].widget.breadcrumb,
+            'Test namespace \u203A Object A \u203A B property')
+
+    def test_enum_with_operator_is_not_multiselect(self):
+        form = self._get_form()
+
+        field = form.fields['tpm_model']
+        self.assertIs(type(field), ChoiceField)
+        self.assertIsInstance(field.widget, forms.MetaDropdownWidget)
+        self.assertEqual(field.choices[0], ('', ''))
+
+    def test_empty_enum_value_is_omitted(self):
+        post = QueryDict('', mutable=True)
+        post['image_id'] = 'image-id'
+        post['tpm_model'] = ''
+
+        form = self._get_form({'tpm_model': None}, post)
+
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertNotIn('tpm_model', form.cleaned_data)
+
+    def test_enum_default_is_used_for_unset_property(self):
+        form = self._get_form()
+
+        field = form.fields['tpm_model']
+        self.assertEqual(field.initial, 'tpm-tis')
+        value = form.get_initial_for_field(field, 'tpm_model')
+        self.assertEqual(value, 'tpm-tis')
+        html = field.widget.render('tpm_model', value, attrs={})
+        self.assertIn('value="tpm-tis"', html)
+        self.assertIn('selected="selected"', html)
+        self.assertNotIn('value=""', html)
+
+    def test_enum_without_default_uses_empty_option(self):
+        form = self._get_form()
+
+        field = form.fields['tpm_version']
+        self.assertIsNone(field.initial)
+        value = form.get_initial_for_field(field, 'tpm_version')
+        self.assertIsNone(value)
+        html = field.widget.render('tpm_version', value, attrs={})
+        self.assertIn('value=""', html)
+        self.assertIn('selected="selected"', html)
+
+    @mock.patch.object(api.glance, 'image_update_properties')
+    def test_unset_property_with_default_is_not_removed(self, mock_update):
+        form = self._get_form()
+
+        with mock.patch.object(forms.messages, 'success'):
+            form.handle(self.request, {'image_id': 'image-id'})
+
+        args, _kwargs = mock_update.call_args
+        self.assertNotIn('tpm_model', args[2])
+
+    def test_array_uses_multiselect_and_operator(self):
+        form = self._get_form()
+
+        field = form.fields['cpu_features']
+        self.assertIsInstance(field, MultipleChoiceField)
+        self.assertIsInstance(field.widget, forms.MetaMultiWidget)
+        self.assertEqual(field.widget.operators, ['<or>', '<all-in>'])
+        self.assertEqual(field.widget.operator, '<or>')
+        self.assertEqual(
+            [choice[0] for choice in field.choices],
+            ['fpu', 'mmx', 'sse'])
+
+    def test_array_initial_value_is_parsed(self):
+        form = self._get_form({
+            'cpu_features': '<all-in> fpu,mmx',
+        })
+
+        field = form.fields['cpu_features']
+        self.assertEqual(form.initial['cpu_features'], ['fpu', 'mmx'])
+        self.assertEqual(field.widget.operator, '<all-in>')
+        context = field.widget.get_context_data(
+            'cpu_features', form.initial['cpu_features'], {})
+        self.assertEqual(context['value'], ['fpu', 'mmx'])
+        self.assertEqual(context['operator'], '<all-in>')
+        self.assertEqual(context['operator_name'],
+                         '__operator__cpu_features')
+
+        html = field.widget.render(
+            'cpu_features', form.initial['cpu_features'], attrs={})
+        self.assertIn('name="__operator__cpu_features"', html)
+        self.assertIn('value="&lt;all-in&gt;"', html)
+
+    def test_array_initial_value_without_operator_is_parsed(self):
+        form = self._get_form({
+            'cpu_features': 'fpu,mmx',
+        })
+
+        self.assertEqual(form.initial['cpu_features'], ['fpu', 'mmx'])
+        self.assertEqual(
+            form.fields['cpu_features'].widget.operator, '<or>')
+
+    def test_array_initial_value_outside_enum_is_kept(self):
+        form = self._get_form({
+            'cpu_features': '<or> unknown',
+        })
+
+        field = form.fields['cpu_features']
+        self.assertIn(('unknown', 'unknown'), field.choices)
+        context = field.widget.get_context_data(
+            'cpu_features', form.initial['cpu_features'], {})
+        self.assertIn('unknown', context['choices'])
+
+    def test_array_value_is_serialized_with_operator(self):
+        post = QueryDict('', mutable=True)
+        post['image_id'] = 'image-id'
+        post.setlist('cpu_features', ['fpu', 'mmx'])
+        post['__operator__cpu_features'] = '<all-in>'
+
+        form = self._get_form(
+            {'cpu_features': '<or> sse'}, post)
+
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(
+            form.cleaned_data['cpu_features'], '<all-in> fpu,mmx')
+
+    def test_invalid_operator_falls_back_to_default(self):
+        post = QueryDict('', mutable=True)
+        post['image_id'] = 'image-id'
+        post.setlist('cpu_features', ['fpu'])
+        post['__operator__cpu_features'] = 'invalid'
+
+        form = self._get_form(post=post)
+
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(
+            form.cleaned_data['cpu_features'], '<or> fpu')
+
+    def test_empty_array_value_is_omitted(self):
+        post = QueryDict('', mutable=True)
+        post['image_id'] = 'image-id'
+        post['__operator__cpu_features'] = '<all-in>'
+
+        form = self._get_form(
+            {'cpu_features': '<or> sse'}, post)
+
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertNotIn('cpu_features', form.cleaned_data)
+        self.assertNotIn('__operator__cpu_features', form.fields)
+
+    def test_disabled_boolean_initial_passes_validation(self):
+        post = QueryDict('', mutable=True)
+        post['image_id'] = 'image-id'
+
+        form = self._get_form({'auto_disk_config': False}, post)
+
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertNotIn('auto_disk_config', form.cleaned_data)
+
+    def test_boolean_value_is_serialized(self):
+        post = QueryDict('', mutable=True)
+        post['image_id'] = 'image-id'
+        post['auto_disk_config'] = 'false'
+
+        form = self._get_form({'auto_disk_config': True}, post)
+
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(
+            form.cleaned_data['auto_disk_config'], 'false')
+
+    def test_boolean_widget_renders_lowercase_value(self):
+        form = self._get_form({'auto_disk_config': False})
+
+        html = form.fields['auto_disk_config'].widget.render(
+            'auto_disk_config', 'false', attrs={})
+
+        self.assertIn('value="false"', html)
+        self.assertIn('selected="selected"', html)
+
+    def test_existing_metadata_widget_has_description_data(self):
+        form = self._get_form()
+
+        html = form.fields['tpm_model'].widget.render(
+            'tpm_model', 'tpm-tis', attrs={})
+
+        self.assertIn('data-title="TPM model"', html)
+        self.assertIn(
+            'data-description="TPM model description"', html)
+
+    def test_custom_metadata_widget_has_empty_description_data(self):
+        form = self._get_form({'custom_property': 'value'})
+
+        html = form.fields['custom_property'].widget.render(
+            'custom_property', 'value', attrs={})
+
+        self.assertIn('data-title="custom_property"', html)
+        self.assertIn('data-description=""', html)
+
+    def test_readonly_properties_are_not_editable(self):
+        initial = {
+            'os_hash_algo': 'sha512',
+            'os_hash_value': 'hash-value',
+            'os_hidden': False,
+        }
+        form = self._get_form(initial)
+
+        for name in ('os_hash_algo', 'os_hash_value'):
+            field = form.fields[name]
+            self.assertTrue(field.widget.readonly)
+            html = field.widget.render(
+                name, form.initial[name], attrs={})
+            self.assertIn('readonly="readonly"', html)
+            self.assertNotIn('input-group-btn', html)
+
+        field = form.fields['os_hidden']
+        self.assertTrue(field.widget.readonly)
+        html = field.widget.render(
+            'os_hidden', form.initial['os_hidden'], attrs={})
+        self.assertIn('disabled="disabled"', html)
+        self.assertNotIn('input-group-btn', html)
+
+    def test_custom_property_breadcrumb_uses_property_name(self):
+        initial = {
+            'os_hash_algo': 'sha512',
+            'os_hash_value': 'hash-value',
+            'os_hidden': False,
+            'custom_property': 'value',
+        }
+        form = self._get_form(initial)
+
+        for name in initial:
+            field = form.fields[name]
+            self.assertEqual(field.widget.breadcrumb, name)
+            html = field.widget.render(name, form.initial[name], attrs={})
+            self.assertIn(
+                '<div class="label label-info">%s</div>' % name, html)
+
+    def test_readonly_properties_ignore_submitted_changes(self):
+        initial = {
+            'os_hash_algo': 'sha512',
+            'os_hash_value': 'hash-value',
+            'os_hidden': False,
+        }
+        post = QueryDict('', mutable=True)
+        post['image_id'] = 'image-id'
+        post['os_hash_algo'] = 'md5'
+        post['os_hash_value'] = 'changed'
+        post['os_hidden'] = 'true'
+
+        form = self._get_form(initial, post)
+
+        self.assertTrue(form.is_valid(), form.errors)
+        for name in initial:
+            self.assertNotIn(name, form.cleaned_data)
+
+    @mock.patch.object(api.glance, 'image_update_properties')
+    def test_readonly_properties_are_not_removed(self, mock_update):
+        initial = {
+            'os_hash_algo': 'sha512',
+            'os_hash_value': 'hash-value',
+            'os_hidden': False,
+        }
+        form = self._get_form(initial)
+
+        with mock.patch.object(forms.messages, 'success'):
+            form.handle(self.request, {'image_id': 'image-id'})
+
+        args, _kwargs = mock_update.call_args
+        for name in initial:
+            self.assertNotIn(name, args[2])
+
+    def test_disabled_readonly_boolean_initial_passes_validation(self):
+        # Read-only fields are rendered disabled, so browsers do not submit
+        # them.  They must not prevent saving other metadata.
+        post = QueryDict('', mutable=True)
+        post['image_id'] = 'image-id'
+        post['custom_property'] = 'new-value'
+
+        form = self._get_form(
+            {'os_hidden': False, 'custom_property': 'old-value'}, post)
+
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(
+            form.cleaned_data['custom_property'], 'new-value')
+
+    def test_disabled_field_default_outside_enum_passes_validation(self):
+        # Metadata definitions may have a default that is not one of their
+        # enum values.  Unselected fields are disabled and never saved, so
+        # the default must not prevent saving other metadata.
+        namespaces = [{
+            'namespace': 'OS::Test',
+            'display_name': 'Test namespace',
+            'properties': {
+                'oracle_edition': {
+                    'title': 'Edition',
+                    'type': 'string',
+                    'enum': ['Enterprise', 'Express (XE)'],
+                    'default': 'Express',
+                },
+            },
+        }]
+        post = QueryDict('', mutable=True)
+        post['image_id'] = 'image-id'
+        request = self.factory.post(
+            '/', post.urlencode(),
+            content_type='application/x-www-form-urlencoded')
+        form = forms.ImageMetadataForm(
+            request, namespaces, {}, data=request.POST)
+
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertNotIn('oracle_edition', form.cleaned_data)
+
+
+class MetadataViewTests(test.TestCase):
+    @mock.patch.object(api.glance, 'image_update_properties')
+    @mock.patch.object(api.glance, 'metadefs_namespace_full_list')
+    @mock.patch.object(api.glance, 'image_get')
+    def test_metadata_save_updates_image(self, mock_image_get,
+                                         mock_namespaces, mock_update):
+        image = mock.Mock()
+        image.id = 'image-id'
+        image.properties = {
+            'os_hidden': False,
+            'custom_property': 'old-value',
+        }
+        mock_image_get.return_value = image
+        mock_namespaces.return_value = ([], False, False)
+        url = reverse('horizon:project:images:images:metadata',
+                      args=[image.id])
+
+        with mock.patch.object(forms.messages, 'success') as mock_success:
+            res = self.client.post(url, {
+                'image_id': image.id,
+                'custom_property': 'new-value',
+            })
+
+        self.assertEqual(res.status_code, 302)
+        mock_update.assert_called_once_with(
+            test.IsHttpRequest(), image.id, [],
+            custom_property='new-value')
+        mock_success.assert_called_once()
+        args, _kwargs = mock_success.call_args
+        self.assertEqual(test.IsHttpRequest(), args[0])
+        self.assertEqual(
+            str(args[1]), 'Metadata was successfully updated.')
 
 
 class ImageViewTests(test.ResetImageAPIVersionMixin, test.TestCase):
