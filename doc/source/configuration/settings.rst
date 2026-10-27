@@ -46,16 +46,22 @@ ANGULAR_FEATURES
 
 
 .. deprecated:: 22.2.0(Zed)
-   The Django version of the Images and Roles panels are deprecated.
-   As a result, "images_panel" and "roles_panel" keys in
-   this setting are deprecated. Consider switching to the AngularJS version
-   by setting corresponding entries to True (the default value).
+   The Django version of the Images panels has been deprecated.
+   Consider switching to the AngularJS version by setting
+   ``ANGULAR_FEATURES['images_panel'] = True`` in local settings.
 
 .. deprecated:: 2026.2(Hibiscus)
    The AngularJS version of the Key Pairs panel is deprecated.
    The default has been changed to the Python/Django implementation
    (``key_pairs_panel`` = ``False``). Operators can temporarily revert
    by setting ``ANGULAR_FEATURES['key_pairs_panel'] = True``
+   in local settings.
+
+.. deprecated:: 2027.1(Indri)
+   The AngularJS version of the Roles panel is deprecated.
+   The default has been changed to the Python/Django implementation
+   (``roles_panel`` = ``False``). Operators can temporarily revert
+   by setting ``ANGULAR_FEATURES['roles_panel'] = True``
    in local settings.
 
 Default:
@@ -69,7 +75,7 @@ Default:
         'domains_panel': False,
         'users_panel': False,
         'groups_panel': False,
-        'roles_panel': True
+        'roles_panel': False
     }
 
 A dictionary of currently available AngularJS features. This allows simple

@@ -538,7 +538,7 @@ ANGULAR_FEATURES = {
     'domains_panel': False,
     'users_panel': False,
     'groups_panel': False,
-    'roles_panel': True
+    'roles_panel': False
 }
 
 # AngularJS requires some settings to be made available to
