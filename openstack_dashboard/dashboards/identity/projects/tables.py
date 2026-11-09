@@ -114,8 +114,13 @@ class CreateProject(tables.LinkAction):
 
     def allowed(self, request, project):
         if settings.OPENSTACK_KEYSTONE_MULTIDOMAIN_SUPPORT:
-            # domain admin or cloud admin = True
-            # project admin or member = False
+            # identity:create_project is the only gate for a domain-scoped
+            # token: it reads the token domain, which the domain scoped
+            # credentials carry, so a domain manager passes and a domain
+            # reader does not. is_domain_admin() would hide the action from
+            # the manager, so only a project-scoped session goes through it.
+            if api.keystone.is_domain_scoped_token(request):
+                return True
             return api.keystone.is_domain_admin(request)
         return api.keystone.keystone_can_edit_project()
 
@@ -130,9 +135,11 @@ class UpdateProject(policy.PolicyTargetMixin, tables.LinkAction):
     policy_target_attrs = (("target.project.domain_id", "domain_id"),)
 
     def allowed(self, request, project):
+        # Same reasoning as CreateProject, with the row's own domain as the
+        # target instead of the token's.
         if settings.OPENSTACK_KEYSTONE_MULTIDOMAIN_SUPPORT:
-            # domain admin or cloud admin = True
-            # project admin or member = False
+            if api.keystone.is_domain_scoped_token(request):
+                return True
             return api.keystone.is_domain_admin(request)
         return api.keystone.keystone_can_edit_project()
 

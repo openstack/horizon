@@ -12,6 +12,7 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
+from types import SimpleNamespace
 from unittest import mock
 
 from django.template import loader
@@ -176,3 +177,27 @@ class ApplicationCredentialViewTests(test.TestCase):
 
         self.assertIn(
             'export OS_APPLICATION_CREDENTIAL_SECRET="Abc!123\'def"', out)
+
+
+class ApplicationCredentialPanelScopeTests(test.TestCase):
+    def test_hidden_for_domain_scoped_token(self):
+        from openstack_dashboard.dashboards.identity.application_credentials \
+            import panel
+        request = mock.Mock()
+        request.user.token = SimpleNamespace(
+            domain={'id': 'domain-id'},
+            project={'id': None})
+        self.assertFalse(panel.ApplicationCredentialsPanel().allowed(
+            {'request': request}))
+
+    @mock.patch.object(api.keystone, 'get_identity_api_version')
+    def test_visible_for_project_scoped_token(self, mock_version):
+        from openstack_dashboard.dashboards.identity.application_credentials \
+            import panel
+        mock_version.return_value = (3, 13)
+        request = mock.Mock()
+        request.user.token = SimpleNamespace(
+            domain={'id': 'domain-id'},
+            project={'id': 'project-id'})
+        self.assertTrue(panel.ApplicationCredentialsPanel().allowed(
+            {'request': request}))

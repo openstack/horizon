@@ -24,7 +24,13 @@ class ApplicationCredentialsPanel(horizon.Panel):
     slug = 'application_credentials'
     policy_rules = (('identity', 'identity:list_application_credentials'),)
 
-    def can_access(self, context):
+    def allowed(self, context):
         request = context['request']
+        # Application credentials are project-scoped resources. Keystone's
+        # application_credential policy rejects a domain-scoped token, so a
+        # domain-only session must not see this panel (it would only render
+        # a 403 error page).
+        if keystone.is_domain_scoped_token(request):
+            return False
         keystone_version = keystone.get_identity_api_version(request)
         return keystone_version >= (3, 10)

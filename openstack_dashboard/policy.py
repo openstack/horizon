@@ -12,18 +12,42 @@
 #    under the License.
 
 
+import inspect
+
 from horizon.utils import settings as utils_settings
 
 
-def check(actions, request, target=None):
+def check(actions, request, target=None, allow_domain_scope=True):
     """Wrapper of the configurable policy method."""
 
     policy_check = utils_settings.import_setting("POLICY_CHECK_FUNCTION")
 
     if policy_check:
+        if not allow_domain_scope and _accepts_domain_scope(policy_check):
+            return policy_check(actions, request, target,
+                                allow_domain_scope=False)
         return policy_check(actions, request, target)
 
     return True
+
+
+def _accepts_domain_scope(policy_check):
+    """Whether POLICY_CHECK_FUNCTION takes the allow_domain_scope keyword.
+
+    The function is operator configurable, so a deployment may point it at
+    one written against the older three argument signature. Such a function
+    knows nothing of the domain scoped token, so calling it without the
+    keyword already gives the project scoped answer allow_domain_scope=False
+    asks for.
+    """
+    try:
+        parameters = inspect.signature(policy_check).parameters
+    except (TypeError, ValueError):
+        return False
+    if 'allow_domain_scope' in parameters:
+        return True
+    return any(parameter.kind == inspect.Parameter.VAR_KEYWORD
+               for parameter in parameters.values())
 
 
 class PolicyTargetMixin(object):

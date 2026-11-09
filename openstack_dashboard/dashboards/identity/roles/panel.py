@@ -12,21 +12,12 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
-from django.conf import settings
 from django.utils.translation import gettext_lazy as _
 
 import horizon
-
-from openstack_dashboard.api import keystone
 
 
 class Roles(horizon.Panel):
     name = _("Roles")
     slug = 'roles'
     policy_rules = (("identity", "identity:list_roles"),)
-
-    def can_access(self, context):
-        if (settings.OPENSTACK_KEYSTONE_MULTIDOMAIN_SUPPORT and
-                not keystone.is_domain_admin(context['request'])):
-            return False
-        return super().can_access(context)

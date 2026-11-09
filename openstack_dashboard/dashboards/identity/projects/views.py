@@ -89,9 +89,12 @@ class IndexView(tables.DataTableView):
         filters = self.get_filters()
 
         self._needs_filter_first = False
+        domain_scoped = api.keystone.is_domain_scoped_token(self.request)
 
-        if policy.check((("identity", "identity:list_projects"),),
-                        self.request):
+        listed = False
+        if (domain_scoped or
+                policy.check((("identity", "identity:list_projects"),),
+                             self.request)):
 
             # If filter_first is set and if there are not other filters
             # selected, then search criteria must be provided and
@@ -110,11 +113,23 @@ class IndexView(tables.DataTableView):
                     paginate=True,
                     filters=filters,
                     marker=marker)
-            except Exception:
-                exceptions.handle(self.request,
-                                  _("Unable to retrieve project list."))
-        elif policy.check((("identity", "identity:list_user_projects"),),
-                          self.request):
+                listed = True
+            except Exception as exc:
+                # A domain scoped session asks Keystone for the projects of
+                # its domain even when the local policy bundle cannot express
+                # the domain manager. If Keystone still refuses, fall back to
+                # the projects the user is assigned to instead of showing an
+                # error page.
+                if not domain_scoped or getattr(exc, 'http_status',
+                                                None) != 403:
+                    exceptions.handle(self.request,
+                                      _("Unable to retrieve project list."))
+                    listed = True
+        if not listed and (domain_scoped or
+                           policy.check(
+                               (("identity",
+                                 "identity:list_user_projects"),),
+                               self.request)):
             try:
                 tenants, self._more = api.keystone.tenant_list(
                     self.request,
@@ -126,7 +141,7 @@ class IndexView(tables.DataTableView):
             except Exception:
                 exceptions.handle(self.request,
                                   _("Unable to retrieve project information."))
-        else:
+        elif not listed:
             msg = \
                 _("Insufficient privilege level to view project information.")
             messages.info(self.request, msg)
@@ -153,6 +168,17 @@ class ProjectUsageView(usage.UsageView):
 
 class CreateProjectView(workflows.WorkflowView):
     workflow_class = project_workflows.CreateProject
+    policy_rules = (("identity", "identity:create_project"),)
+
+    def dispatch(self, request, *args, **kwargs):
+        # Gate the URL on the rule the Create Project action is gated on.
+        # Reached by hand, the workflow builds its member step first, which
+        # lists every role to find the default one; a session that may not
+        # do that is told the "member" role is missing, when what failed
+        # was identity:list_roles.
+        if not policy.check(self.policy_rules, request):
+            raise exceptions.NotAuthorized
+        return super().dispatch(request, *args, **kwargs)
 
     def get_initial(self):
         initial = super().get_initial()
@@ -167,6 +193,16 @@ class CreateProjectView(workflows.WorkflowView):
 
 class UpdateProjectView(workflows.WorkflowView):
     workflow_class = project_workflows.UpdateProject
+    policy_rules = (("identity", "identity:update_project"),)
+
+    def dispatch(self, request, *args, **kwargs):
+        # The Edit Project URL reaches the same member step, so gate it the
+        # same way. The row's domain is not known before the project is
+        # fetched, so the check runs against the session's own domain;
+        # keystone still bounds the save.
+        if not policy.check(self.policy_rules, request):
+            raise exceptions.NotAuthorized
+        return super().dispatch(request, *args, **kwargs)
 
     def get_initial(self):
         initial = super().get_initial()
@@ -250,7 +286,12 @@ class DetailProjectView(tabs.TabView):
     def get_data(self):
         try:
             project_id = self.kwargs['project_id']
-            project = api.keystone.tenant_get(self.request, project_id)
+            # Do not demand the admin client. Keystone lets a user read a
+            # project it has a role on, and the name is a link exactly when
+            # identity:get_project passes, so requiring admin_required here
+            # rejected a plain reader before the service was ever asked.
+            project = api.keystone.tenant_get(self.request, project_id,
+                                              admin=False)
         except Exception:
             exceptions.handle(self.request,
                               _('Unable to retrieve project details.'),

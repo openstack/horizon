@@ -150,6 +150,10 @@ def keystoneclient(request, admin=False, force_scoped=None):
     user = request.user
     token_id = user.token.id
 
+    domain_token_in_use = False
+    token_domain_scoped = bool(
+        getattr(user.token, 'domain', {}).get('id')
+    ) and not getattr(user.token, 'project', {}).get('id')
     if settings.OPENSTACK_KEYSTONE_MULTIDOMAIN_SUPPORT:
         if force_scoped is None:
             force_scoped = not settings.OPENSTACK_KEYSTONE_PREFER_DOMAIN_TOKEN
@@ -163,9 +167,16 @@ def keystoneclient(request, admin=False, force_scoped=None):
             domain_token = request.session.get('domain_token')
             if domain_token:
                 token_id = getattr(domain_token, 'auth_token', None)
+                domain_token_in_use = True
 
     if admin and not policy.check((("identity", "admin_required"),), request):
-        raise exceptions.NotAuthorized
+        # A non-admin caller may still be authorized for the operation by
+        # the service when the token is domain scoped: keystone enforces
+        # the domain boundary server side (e.g. the domain manager persona).
+        # Do not pre-reject it here, or a manager is denied before the
+        # service policy can allow the call.
+        if not (domain_token_in_use or token_domain_scoped):
+            raise exceptions.NotAuthorized
     endpoint_type = settings.OPENSTACK_KEYSTONE_ENDPOINT_TYPE
 
     # Take care of client connection caching/fetching a new client.
@@ -223,7 +234,19 @@ def domain_delete(request, domain_id):
 
 @profiler.trace
 def domain_list(request):
-    manager = keystoneclient(request, admin=True, force_scoped=True).domains
+    # A cloud admin keeps the project scoped token and sees every domain;
+    # everyone else must use their domain scoped token, which keystone
+    # bounds to their own domain.
+    #
+    # Ask what the project scoped credentials grant on their own:
+    # admin_required is role:admin, which a domain admin satisfies too,
+    # through its domain token. Deciding on the combined answer would send
+    # that user's project scoped token, which keystone rejects for
+    # identity:list_domains.
+    force_scoped = policy.check((("identity", "admin_required"),), request,
+                                allow_domain_scope=False)
+    manager = keystoneclient(request, admin=True,
+                             force_scoped=force_scoped).domains
     return manager.list()
 
 
@@ -327,6 +350,19 @@ def is_cloud_admin(request):
 def is_domain_admin(request):
     return policy.check(
         (("identity", "admin_and_matching_domain_id"),), request)
+
+
+def is_domain_scoped_token(request):
+    """Return whether the session token is scoped to a domain, not a project.
+
+    This is true for a user whose only role assignments are on a domain, so
+    login can only issue a domain scoped token. Such a session must be
+    authorized by Keystone against the token domain instead of by the local
+    project scoped policy credentials.
+    """
+    token = getattr(request.user, 'token', None)
+    return bool(getattr(token, 'domain', {}).get('id')) and not getattr(
+        token, 'project', {}).get('id')
 
 
 # TODO(gabriel): Is there ever a valid case for admin to be false here?

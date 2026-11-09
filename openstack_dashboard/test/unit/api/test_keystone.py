@@ -15,12 +15,15 @@
 #    WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
 #    License for the specific language governing permissions and limitations
 #    under the License.
+import contextlib
 from random import choice
 from unittest import mock
 
 
 from django.test.utils import override_settings
 from keystoneclient.v3 import credentials
+
+from horizon import exceptions
 
 from openstack_dashboard import api
 from openstack_dashboard import policy
@@ -264,3 +267,154 @@ class CredentialsAPITests(test.APIMockTestCase):
                          captured['body'])
         self.assertEqual('PATCH', captured['method'])
         self.assertEqual('/credentials/cred1', captured['url'])
+
+
+class IdentityAdminClientTests(test.APIMockTestCase):
+    """Which token the admin Keystone client sends a domain manager with.
+
+    A domain manager is not a system admin, so identity:admin_required
+    fails for it. Its domain scoped token is bounded to its own domain by
+    keystone, which is the authority on what the call may read or change.
+    """
+
+    @staticmethod
+    def _policy_check(admin_required):
+        """Answer the two identity checks keystoneclient() makes."""
+
+        def check(actions, request, target=None):
+            (scope, action), = actions
+            return {
+                'admin_required': admin_required,
+                'admin_and_matching_domain_id': True,
+            }[action]
+
+        return mock.patch.object(policy, 'check', side_effect=check)
+
+    def _call_admin_client(self):
+        client_class = mock.Mock()
+        patchers = [
+            self._policy_check(admin_required=False),
+            mock.patch.object(api.keystone, '_get_endpoint_url',
+                              return_value='http://keystone.example.com'),
+            mock.patch.object(api.keystone.VERSIONS, 'get_active_version',
+                              return_value={'client': client_class}),
+        ]
+        with contextlib.ExitStack() as stack:
+            for patcher in patchers:
+                stack.enter_context(patcher)
+            api.keystone.keystoneclient(self.request, admin=True)
+        return client_class
+
+    @override_settings(OPENSTACK_KEYSTONE_MULTIDOMAIN_SUPPORT=True,
+                       OPENSTACK_KEYSTONE_PREFER_DOMAIN_TOKEN=True)
+    def test_domain_scoped_token_is_not_rejected(self):
+        self.request.session['domain_token'] = mock.Mock(
+            auth_token='domain-token')
+        client_class = self._call_admin_client()
+        session = client_class.Client.call_args.kwargs['session']
+        # The domain scoped token is what reaches keystone.
+        self.assertEqual('domain-token', session.auth.token)
+
+    @override_settings(OPENSTACK_KEYSTONE_MULTIDOMAIN_SUPPORT=True,
+                       OPENSTACK_KEYSTONE_PREFER_DOMAIN_TOKEN=True)
+    def test_project_scoped_token_is_still_rejected(self):
+        with self.assertRaises(exceptions.NotAuthorized):
+            self._call_admin_client()
+
+
+class DomainListTests(test.APIMockTestCase):
+    """domain_list() must not pin the project scoped token for everyone.
+
+    A system admin keeps the project scoped token and sees every domain. A
+    domain manager must use its domain scoped token, which keystone bounds
+    to its own domain, or the listing is rejected even though the
+    identity:list_domains check passed.
+    """
+
+    @mock.patch.object(policy, 'check')
+    @mock.patch.object(api.keystone, 'keystoneclient')
+    def test_domain_manager_keeps_its_domain_scoped_token(
+            self, mock_keystoneclient, mock_policy):
+        mock_policy.return_value = False
+        mock_keystoneclient.return_value.domains.list.return_value = \
+            ['domain']
+        domains = api.keystone.domain_list(self.request)
+        mock_policy.assert_called_once_with(
+            (("identity", "admin_required"),), self.request,
+            allow_domain_scope=False)
+        mock_keystoneclient.assert_called_once_with(
+            self.request, admin=True, force_scoped=False)
+        self.assertEqual(['domain'], domains)
+
+    @mock.patch.object(api.keystone, 'keystoneclient')
+    def test_domain_admin_keeps_its_domain_scoped_token(
+            self, mock_keystoneclient):
+        """A domain admin is not a cloud admin.
+
+        admin_required is role:admin, which a user holding admin on its
+        domain satisfies through the domain scoped token. Only the
+        project scoped answer tells it apart from a cloud admin, and
+        taking the combined one pins the project scoped token, which
+        keystone rejects for identity:list_domains.
+        """
+        mock_keystoneclient.return_value.domains.list.return_value = \
+            ['domain']
+
+        def check(actions, request, target=None, allow_domain_scope=True):
+            # admin only through the domain token, as for a user holding
+            # manager on its project and admin on its domain.
+            return allow_domain_scope
+
+        with mock.patch.object(policy, 'check', side_effect=check):
+            domains = api.keystone.domain_list(self.request)
+        mock_keystoneclient.assert_called_once_with(
+            self.request, admin=True, force_scoped=False)
+        self.assertEqual(['domain'], domains)
+
+    @mock.patch.object(policy, 'check')
+    @mock.patch.object(api.keystone, 'keystoneclient')
+    def test_system_admin_pins_the_project_scoped_token(
+            self, mock_keystoneclient, mock_policy):
+        mock_policy.return_value = True
+        mock_keystoneclient.return_value.domains.list.return_value = \
+            ['domain']
+        domains = api.keystone.domain_list(self.request)
+        mock_keystoneclient.assert_called_once_with(
+            self.request, admin=True, force_scoped=True)
+        self.assertEqual(['domain'], domains)
+
+
+class KeystoneClientDomainScopeTests(test.TestCase):
+    """A domain-scoped token must not be pre-rejected for admin calls."""
+
+    def _scope(self, project_id):
+        self.request.user.token.domain = {'id': 'domain-id'}
+        self.request.user.token.project = {'id': project_id}
+
+    @override_settings(
+        OPENSTACK_KEYSTONE_MULTIDOMAIN_SUPPORT=True,
+        OPENSTACK_KEYSTONE_PREFER_DOMAIN_TOKEN=True,
+        POLICY_CHECK_FUNCTION=lambda *a, **k: False)
+    def test_admin_call_allowed_for_domain_scoped_token(self):
+        self._scope(None)
+        with mock.patch.object(
+                api.keystone.VERSIONS, 'get_active_version',
+                return_value={'client': mock.Mock()}), \
+                mock.patch.object(api.keystone, '_get_endpoint_url',
+                                  return_value='http://keystone.example/v3'):
+            api.keystone.keystoneclient(self.request, admin=True)
+
+    @override_settings(
+        OPENSTACK_KEYSTONE_MULTIDOMAIN_SUPPORT=True,
+        OPENSTACK_KEYSTONE_PREFER_DOMAIN_TOKEN=True,
+        POLICY_CHECK_FUNCTION=lambda *a, **k: False)
+    def test_admin_call_blocked_for_project_scoped_token(self):
+        self._scope('project-id')
+        with mock.patch.object(
+                api.keystone.VERSIONS, 'get_active_version',
+                return_value={'client': mock.Mock()}), \
+                mock.patch.object(api.keystone, '_get_endpoint_url',
+                                  return_value='http://keystone.example/v3'):
+            self.assertRaises(exceptions.NotAuthorized,
+                              api.keystone.keystoneclient,
+                              self.request, admin=True)

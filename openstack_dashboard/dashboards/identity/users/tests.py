@@ -24,6 +24,7 @@ from django.urls import reverse
 from selenium.webdriver.common.by import By
 
 from openstack_dashboard import api
+from openstack_dashboard.dashboards.identity.users import tables
 from openstack_dashboard.dashboards.identity.users import tabs
 from openstack_dashboard.test import helpers as test
 
@@ -1318,6 +1319,122 @@ class UsersViewTests(test.BaseAdminViewTests):
         self.assertTemplateUsed(res, 'identity/users/index.html')
         users = res.context['table'].data
         self.assertCountEqual(users, [])
+
+
+def _domain_manager_policy_check(actions, request, target=None):
+    """Refuse only identity:create_grant.
+
+    The users table is rendered before a role is picked, so the rule's
+    manager clause, which inspects the role being granted, can never match
+    for a domain manager. Every other rule is allowed here.
+    """
+    return all(rule != ('identity', 'identity:create_grant')
+               for rule in actions)
+
+
+def _domain_manager_list_policy_check(actions, request, target=None):
+    """Simulate a policy bundle without a manager clause for list_users.
+
+    The bundled keystone rules need role:reader, which a domain token with
+    only the manager role does not carry here. identity:get_user still
+    passes for the user itself.
+    """
+    denied = {('identity', 'identity:list_users'),
+              ('identity', 'admin_and_matching_domain_id')}
+    return all(rule not in denied for rule in actions)
+
+
+class CreateUserLinkTests(test.TestCase):
+    """The Create User link must defer to Keystone for domain-scoped tokens."""
+
+    def _set_scope(self, domain_id, project_id):
+        self.request.user.token.domain = {'id': domain_id}
+        self.request.user.token.project = {'id': project_id}
+
+    def test_policy_rules(self):
+        link = tables.CreateUserLink()
+        # The action no longer carries unrelated rules. The check lives in
+        # allowed() so a domain-scoped token is not pre-rejected before the
+        # service can allow the create.
+        self.assertFalse(link.policy_rules)
+
+    @override_settings(POLICY_CHECK_FUNCTION=_domain_manager_policy_check)
+    def test_link_is_offered_to_a_domain_manager(self):
+        link = tables.CreateUserLink()
+        self._set_scope('domain-id', None)
+        # _allowed() is the policy-aware check the users table runs.
+        self.assertTrue(link._allowed(self.request, None))
+
+    @override_settings(POLICY_CHECK_FUNCTION=lambda *a, **k: False)
+    def test_link_is_hidden_from_a_domain_reader(self):
+        """identity:create_user still gates the domain-scoped session.
+
+        Only the rules that cannot match before a role is picked were
+        dropped. A domain reader fails create_user itself, so it is not
+        offered a workflow keystone would refuse.
+        """
+        link = tables.CreateUserLink()
+        self._set_scope('domain-id', None)
+        self.assertFalse(link._allowed(self.request, None))
+
+    @override_settings(POLICY_CHECK_FUNCTION=lambda *a, **k: False)
+    def test_project_scoped_token_keeps_policy_gate(self):
+        link = tables.CreateUserLink()
+        self._set_scope('domain-id', 'project-id')
+        self.assertFalse(link._allowed(self.request, None))
+
+
+class DomainScopedUsersViewTests(test.BaseAdminViewTests):
+    """A domain scoped session lists the users of its own domain."""
+
+    def setUp(self):
+        super().setUp()
+        self.token.project['id'] = None
+        self.token.domain['id'] = self.domain.id
+        self.setSessionValues(domain_context=self.domain.id,
+                              domain_context_name=self.domain.name)
+
+    @override_settings(
+        OPENSTACK_KEYSTONE_MULTIDOMAIN_SUPPORT=True,
+        POLICY_CHECK_FUNCTION=_domain_manager_list_policy_check)
+    @test.create_mocks({api.keystone: ('user_list',
+                                       'user_get',
+                                       'domain_lookup')})
+    def test_index_lists_domain_users(self):
+        users = self.users.list()
+        self.mock_user_list.return_value = users
+        self.mock_domain_lookup.return_value = {
+            self.domain.id: self.domain.name}
+
+        res = self.client.get(USERS_INDEX_URL)
+
+        self.assertTemplateUsed(res, 'identity/users/index.html')
+        self.assertCountEqual(res.context['table'].data, users)
+        self.mock_user_list.assert_called_once_with(
+            test.IsHttpRequest(), domain=self.domain.id, filters={})
+        self.mock_user_get.assert_not_called()
+
+    @override_settings(
+        OPENSTACK_KEYSTONE_MULTIDOMAIN_SUPPORT=True,
+        POLICY_CHECK_FUNCTION=_domain_manager_list_policy_check)
+    @test.create_mocks({api.keystone: ('user_list',
+                                       'user_get',
+                                       'domain_lookup')})
+    def test_index_falls_back_to_self_when_keystone_denies_list(self):
+        forbidden = Exception('forbidden')
+        forbidden.http_status = 403
+        self.mock_user_list.side_effect = forbidden
+        self.mock_user_get.return_value = self.users.first()
+        self.mock_domain_lookup.return_value = {
+            self.domain.id: self.domain.name}
+
+        res = self.client.get(USERS_INDEX_URL)
+
+        self.assertTemplateUsed(res, 'identity/users/index.html')
+        self.mock_user_get.assert_called_once_with(
+            test.IsHttpRequest(), self.user.id, admin=False)
+        self.assertCountEqual(res.context['table'].data,
+                              [self.users.first()])
 
 
 class SeleniumTests(test.SeleniumAdminTestCase):

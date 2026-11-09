@@ -23,7 +23,6 @@ from oslo_policy import opts as policy_opts
 from oslo_policy import policy
 import yaml
 
-from openstack_auth import user as auth_user
 from openstack_auth import utils as auth_utils
 
 LOG = logging.getLogger(__name__)
@@ -169,7 +168,7 @@ def reset():
     _ENFORCER = None
 
 
-def check(actions, request, target=None):
+def check(actions, request, target=None, allow_domain_scope=True):
     """Check user permission.
 
     Check if the user has permission to the action according
@@ -205,6 +204,13 @@ def check(actions, request, target=None):
                       for object creation this should be a dictionary
                       representing the location of the object e.g.
                       {'project_id': object.project_id}
+    :param allow_domain_scope: whether the domain scoped token in the
+                      session may satisfy the rules. Pass False to ask
+                      what the project scoped credentials grant on their
+                      own, which is the only way to tell a cloud admin
+                      from a domain admin: both satisfy admin_required,
+                      but only the cloud admin satisfies it without the
+                      domain token.
     :returns: boolean if the user has permission or not for the actions.
     """
     if target is None:
@@ -263,10 +269,6 @@ def check(actions, request, target=None):
     if enforce_new_defaults:
         domain_id_keys = [
             'domain_id',
-            'target.domain_id',
-            'target.project.domain_id',
-            'target.user.domain_id',
-            'target.group.domain_id',
         ]
     else:
         domain_id_keys = [
@@ -281,7 +283,36 @@ def check(actions, request, target=None):
             target[key] = user.user_domain_id
 
     credentials = _user_to_credentials(user)
-    domain_credentials = _domain_to_credentials(request, user)
+    domain_credentials = (_domain_to_credentials(request, user)
+                          if allow_domain_scope else None)
+    # A user whose only role assignments are on a domain can only log in with
+    # a domain scoped token. The project scoped credentials are then empty, so
+    # the domain token must be used for the identity policy checks even when
+    # OPENSTACK_KEYSTONE_PREFER_DOMAIN_TOKEN is not enabled.
+    use_domain_credentials = (
+        _KEYSTONE_USE_DOMAIN_SCOPE or _token_is_domain_scoped(user))
+    if domain_credentials and domain_credentials.get('domain_id'):
+        # Keystone's SRBAC rules reference target attributes with a literal
+        # 'target.' prefix and match them against the token's domain_id.
+        # Only a domain scoped token carries one: keystone's credentials for
+        # a project scoped token have no domain_id, and a plain member
+        # implies reader, so populating these keys without a domain token
+        # would let the member pass identity:list_users and lose its self
+        # service view.
+        for key in ['target.domain_id',
+                    'target.domain.id',
+                    'target.project.domain_id',
+                    'target.user.domain_id',
+                    'target.group.domain_id']:
+            if target.get(key) is None:
+                target[key] = user.user_domain_id
+        # The SRBAC persona rules check the token's own scope with a dotted
+        # kind (token.domain.id); oslo.policy resolves kinds by nested dict
+        # traversal, so expose the domain scoped token's domain the same way
+        # keystone does in its credentials.
+        token_scope = domain_credentials.setdefault('token', {})
+        token_scope.setdefault('domain', {})['id'] = \
+            domain_credentials['domain_id']
 
     for action in actions:
         scope, action = action[0], action[1]
@@ -289,13 +320,18 @@ def check(actions, request, target=None):
             # this is for handling the v3 policy file and will only be
             # needed when a domain scoped token is present
             if (scope == 'identity' and domain_credentials and
-                    _KEYSTONE_USE_DOMAIN_SCOPE):
-                # use domain credentials
-                if not _check_credentials(enforcer[scope],
-                                          action,
-                                          target,
-                                          domain_credentials):
-                    return False
+                    use_domain_credentials):
+                # A rule satisfied by the domain scoped token is accepted:
+                # the domain token is keystone's authoritative view of the
+                # user's domain-wide assignments (e.g. the domain manager
+                # persona) and the project scoped token need not repeat
+                # them. If it does not satisfy the rule, fall back to the
+                # project scoped credentials below.
+                if _check_credentials(enforcer[scope],
+                                      action,
+                                      target,
+                                      domain_credentials):
+                    continue
 
             # use project credentials
             if not _check_credentials(enforcer[scope],
@@ -356,26 +392,63 @@ def _user_to_credentials(user):
     return user._credentials
 
 
+def _token_is_domain_scoped(user):
+    """Return whether the current session token is domain scoped.
+
+    The token scope is what the identity calls use, so it also decides
+    whether the domain scoped credentials may authorize a policy check.
+    """
+    token = getattr(user, 'token', None)
+    return bool(getattr(token, 'domain', {}).get('id')) and not getattr(
+        token, 'project', {}).get('id')
+
+
 def _domain_to_credentials(request, user):
+    """Build policy credentials from the domain scoped token in the session.
+
+    Converting the stored token into a user object needs a service catalog
+    only to choose a region, and a domain scoped token is not guaranteed to
+    carry one. Build the policy attributes directly so a catalog-less token
+    still authorizes the user's domain-wide roles instead of silently
+    falling back to the project scoped credentials.
+    """
     if not hasattr(user, "_domain_credentials"):
-        credentials = None
-        try:
-            domain_auth_ref = request.session.get('domain_token')
+        session = getattr(request, 'session', None)
+        domain_auth_ref = session.get('domain_token') if session else None
 
-            # no domain role or not running on V3
-            if domain_auth_ref:
-                domain_user = auth_user.create_user_from_token(
-                    request, auth_user.Token(domain_auth_ref),
-                    domain_auth_ref.service_catalog.url_for(interface=None))
-                credentials = dict(_user_to_credentials(domain_user))
-                # uses the domain_id associated with the domain_user
-                credentials['domain_id'] = domain_user.domain_id
-        except Exception:
-            LOG.warning("Failed to create user from domain scoped token.")
+        # A real domain token carries a string domain_id. Treat anything else
+        # as no domain token so a Mock request/session in tests, or a malformed
+        # token, cannot be mistaken for one and iterated for roles.
+        domain_id = getattr(domain_auth_ref, 'domain_id', None)
+        if (not domain_auth_ref or
+                not isinstance(domain_id, str) or not domain_id):
+            user._domain_credentials = None
+            return None
 
-        if credentials is None:
-            credentials = dict(_user_to_credentials(user))
-            credentials['domain_id'] = user.domain_id
-
-        user._domain_credentials = credentials
+        role_names = getattr(domain_auth_ref, 'role_names', None)
+        if not isinstance(role_names, (list, tuple, set)):
+            role_names = []
+        role_names = list(role_names)
+        if not role_names:
+            roles = getattr(domain_auth_ref, 'roles', None)
+            if isinstance(roles, (list, tuple, set)):
+                role_names = [
+                    role['name']
+                    for role in roles
+                    if isinstance(role, dict) and role.get('name')
+                ]
+        user._domain_credentials = {
+            'user_id': domain_auth_ref.user_id,
+            'username': getattr(domain_auth_ref, 'username', None),
+            'project_id': None,
+            'tenant_id': None,
+            'project_name': None,
+            'domain_id': domain_id,
+            'is_admin': bool(set(role_names) &
+                             set(settings.OPENSTACK_KEYSTONE_ADMIN_ROLES)),
+            'roles': role_names,
+            # SRBAC rules read the token scope as token.domain.id; expose
+            # the domain scoped token like keystone does in its credentials.
+            'token': {'domain': {'id': domain_id}},
+        }
     return user._domain_credentials

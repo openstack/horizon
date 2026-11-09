@@ -61,9 +61,12 @@ class IndexView(tables.DataTableView):
         filters = self.get_filters()
 
         self._needs_filter_first = False
+        domain_scoped = api.keystone.is_domain_scoped_token(self.request)
 
-        if policy.check((("identity", "identity:list_users"),),
-                        self.request):
+        listed = False
+        if (domain_scoped or
+                policy.check((("identity", "identity:list_users"),),
+                             self.request)):
 
             # If filter_first is set and if there are not other filters
             # selected, then search criteria must be provided
@@ -78,11 +81,20 @@ class IndexView(tables.DataTableView):
                 users = api.keystone.user_list(self.request,
                                                domain=domain_id,
                                                filters=filters)
-            except Exception:
-                exceptions.handle(self.request,
-                                  _('Unable to retrieve user list.'))
-        elif policy.check((("identity", "identity:get_user"),),
-                          self.request):
+                listed = True
+            except Exception as exc:
+                # A domain scoped session asks Keystone for the whole domain
+                # list even when the local policy bundle cannot express the
+                # domain manager. If Keystone still refuses, fall back to the
+                # self view instead of showing an error page.
+                if not domain_scoped or getattr(exc, 'http_status',
+                                                None) != 403:
+                    exceptions.handle(self.request,
+                                      _('Unable to retrieve user list.'))
+                    listed = True
+        if not listed and (domain_scoped or
+                           policy.check((("identity", "identity:get_user"),),
+                                        self.request)):
             try:
                 user = api.keystone.user_get(self.request,
                                              self.request.user.id,
@@ -91,7 +103,7 @@ class IndexView(tables.DataTableView):
             except Exception:
                 exceptions.handle(self.request,
                                   _('Unable to retrieve user information.'))
-        else:
+        elif not listed:
             msg = _("Insufficient privilege level to view user information.")
             messages.info(self.request, msg)
 
