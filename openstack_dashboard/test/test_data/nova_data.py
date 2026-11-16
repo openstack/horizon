@@ -19,7 +19,6 @@ from novaclient.v2 import flavor_access
 from novaclient.v2 import keypairs
 from novaclient.v2 import quotas
 from novaclient.v2 import servers
-from novaclient.v2 import volumes
 
 from openstack.compute.v2 import availability_zone as az_resource
 from openstack.compute.v2 import flavor as sdk_flavor
@@ -27,6 +26,7 @@ from openstack.compute.v2 import hypervisor as hypervisor_resource
 from openstack.compute.v2 import server_group as server_group_resource
 from openstack.compute.v2 import service as service_resource
 from openstack.compute.v2 import usage as usage_resource
+from openstack.compute.v2 import volume_attachment as volume_attachment_resource
 from openstack.test import fakes
 
 from openstack_dashboard.api import base
@@ -171,52 +171,32 @@ def data(TEST):
     TEST.server_groups = utils.TestDataContainer()
 
     # Volumes
-    volume = volumes.Volume(
-        volumes.VolumeManager(None),
-        {"id": "41023e92-8008-4c8b-8059-7f2293ff3775",
-         "name": 'test_volume',
-         "status": 'available',
-         "size": 40,
-         "display_name": 'Volume name',
-         "created_at": '2012-04-01 10:30:00',
-         "volume_type": None,
-         "attachments": []})
-    nameless_volume = volumes.Volume(
-        volumes.VolumeManager(None),
-        {"id": "3b189ac8-9166-ac7f-90c9-16c8bf9e01ac",
-         "name": '',
-         "status": 'in-use',
-         "size": 10,
-         "display_name": '',
-         "display_description": '',
-         "device": "/dev/hda",
-         "created_at": '2010-11-21 18:34:25',
-         "volume_type": 'vol_type_1',
-         "attachments": [{"id": "1", "server_id": '1',
-                          "device": "/dev/hda"}]})
-    attached_volume = volumes.Volume(
-        volumes.VolumeManager(None),
-        {"id": "8cba67c1-2741-6c79-5ab6-9c2bf8c96ab0",
-         "name": 'my_volume',
-         "status": 'in-use',
-         "size": 30,
-         "display_name": 'My Volume',
-         "display_description": '',
-         "device": "/dev/hdk",
-         "created_at": '2011-05-01 11:54:33',
-         "volume_type": 'vol_type_2',
-         "attachments": [{"id": "2", "server_id": '1',
-                          "device": "/dev/hdk"}]})
-    non_bootable_volume = volumes.Volume(
-        volumes.VolumeManager(None),
-        {"id": "41023e92-8008-4c8b-8059-7f2293ff3771",
-         "name": 'non_bootable_volume',
-         "status": 'available',
-         "size": 40,
-         "display_name": 'Non Bootable Volume',
-         "created_at": '2012-04-01 10:30:00',
-         "volume_type": None,
-         "attachments": []})
+    # The compute API reports an attachment under the id of the volume it
+    # attaches, so id and volumeId hold the same value. The name is not part
+    # of the response, api.nova.instance_volumes_list looks it up in cinder
+    # and hangs it off the attachment.
+    volume = volume_attachment_resource.VolumeAttachment(
+        server_id='1',
+        id="41023e92-8008-4c8b-8059-7f2293ff3775",
+        volumeId="41023e92-8008-4c8b-8059-7f2293ff3775",
+        name='test_volume')
+    nameless_volume = volume_attachment_resource.VolumeAttachment(
+        server_id='1',
+        id="3b189ac8-9166-ac7f-90c9-16c8bf9e01ac",
+        volumeId="3b189ac8-9166-ac7f-90c9-16c8bf9e01ac",
+        name='',
+        device="/dev/hda")
+    attached_volume = volume_attachment_resource.VolumeAttachment(
+        server_id='1',
+        id="8cba67c1-2741-6c79-5ab6-9c2bf8c96ab0",
+        volumeId="8cba67c1-2741-6c79-5ab6-9c2bf8c96ab0",
+        name='my_volume',
+        device="/dev/hdk")
+    non_bootable_volume = volume_attachment_resource.VolumeAttachment(
+        server_id='1',
+        id="41023e92-8008-4c8b-8059-7f2293ff3771",
+        volumeId="41023e92-8008-4c8b-8059-7f2293ff3771",
+        name='non_bootable_volume')
 
     TEST.nova_volumes.add(volume)
     TEST.nova_volumes.add(nameless_volume)
