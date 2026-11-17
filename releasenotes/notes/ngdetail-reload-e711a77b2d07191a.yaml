@@ -11,4 +11,4 @@ fixes:
   - |
     [:bug:`1681627`] A problem that Angular-based detail page (ngdetail page)
     cannot be reloaded or opened via direct URL has been fixed. Note that
-    there are some known issues described in the `Known Issues`_ section.
+    there are some known issues described in the "Known Issues" section.
