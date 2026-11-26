@@ -25,6 +25,7 @@ except ImportError:
 from openstack.compute.v2 import availability_zone as az_resource
 from openstack.compute.v2 import flavor as flavor_resource
 from openstack.compute.v2 import server_group as server_group_resource
+from openstack.compute.v2 import volume_attachment as volume_attachment_res
 from openstack.test import fakes
 
 from openstack_dashboard import api
@@ -186,12 +187,21 @@ class NovaRestTestCase(test.RestAPITestCase):
     def test_volumes_list(self):
         request = self.mock_rest_request()
         self.mock_instance_volumes_list.return_value = [
-            mock.Mock(**{'to_dict.return_value': {'id': '1'}}),
-            mock.Mock(**{'to_dict.return_value': {'id': '2'}}),
+            volume_attachment_res.VolumeAttachment(
+                server_id='MegaMan', id='1', volumeId='1', device='/dev/vdb'),
+            volume_attachment_res.VolumeAttachment(
+                server_id='MegaMan', id='2', volumeId='2', device='/dev/vdc'),
         ]
         response = nova.Volumes().get(request, 'MegaMan')
         self.assertStatusCode(response, 200)
-        self.assertEqual(response.json, {'items': [{'id': '1'}, {'id': '2'}]})
+        # The attachments go out under the names the compute API uses, and
+        # keep the server id the SDK reads from the request path.
+        self.assertEqual(
+            {'items': [{'id': '1', 'volumeId': '1', 'device': '/dev/vdb',
+                        'serverId': 'MegaMan'},
+                       {'id': '2', 'volumeId': '2', 'device': '/dev/vdc',
+                        'serverId': 'MegaMan'}]},
+            response.json)
         self.mock_instance_volumes_list.assert_called_once_with(request,
                                                                 'MegaMan')
 

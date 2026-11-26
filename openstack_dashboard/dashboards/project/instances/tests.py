@@ -1512,6 +1512,33 @@ class InstanceDetailTests(InstanceTestBase):
         self.mock_is_extension_supported.assert_called_once_with(
             helpers.IsHttpRequest(), 'mac-learning')
 
+    @helpers.create_mocks({api.neutron: ['is_extension_supported'],
+                           api.cinder: ['volume_get']})
+    def test_instance_details_boot_from_volume(self):
+        # An instance with no image of its own takes one from the volume it
+        # booted off, which the overview tab looks up by the id the compute
+        # API reports the attachment under.
+        server = self.servers.first()
+        server.image = ''
+        volumes = [self.nova_volumes.list()[1]]
+        security_groups = self.security_groups.list()
+
+        self.mock_is_extension_supported.return_value = False
+        self.mock_volume_get.return_value = mock.Mock(
+            volume_image_metadata={'image_id': 'image-1',
+                                   'image_name': 'cirros-from-volume'})
+
+        res = self._get_instance_details(
+            server, volumes_return=volumes,
+            security_groups_return=security_groups)
+
+        self.assertEqual({'id': 'image-1', 'name': 'cirros-from-volume'},
+                         res.context['instance'].image)
+        self.mock_volume_get.assert_called_once_with(
+            helpers.IsHttpRequest(), volume_id=volumes[0].volume_id)
+        self.mock_is_extension_supported.assert_called_once_with(
+            helpers.IsHttpRequest(), 'mac-learning')
+
     @override_settings(OPENSTACK_INSTANCE_RETRIEVE_IP_ADDRESSES=False)
     @helpers.create_mocks({api.neutron: ['is_extension_supported']})
     def test_instance_details_skip_servers_update_addresses(self):
@@ -3543,7 +3570,7 @@ class ConsoleManagerTests(helpers.ResetImageAPIVersionMixin, helpers.TestCase):
     @mock.patch.object(api.cinder, 'volume_list')
     @mock.patch.object(api.cinder, 'volume_get')
     @mock.patch.object(api.nova, 'get_microversion', return_value='2.60')
-    @mock.patch.object(api._nova, 'novaclient')
+    @mock.patch.object(api._nova, 'computeclient')
     def test_volume_attach_post_multiattach(
             self, mock_client, mock_get_microversion, mock_volume_get,
             mock_volume_list):
@@ -3571,7 +3598,7 @@ class ConsoleManagerTests(helpers.ResetImageAPIVersionMixin, helpers.TestCase):
     @mock.patch.object(api.cinder, 'volume_list')
     @mock.patch.object(api.cinder, 'volume_get')
     @mock.patch.object(api.nova, 'get_microversion', return_value=None)
-    @mock.patch.object(api._nova, 'novaclient')
+    @mock.patch.object(api._nova, 'computeclient')
     def test_volume_attach_post_multiattach_feature_not_available(
             self, mock_client, mock_get_microversion, mock_volume_get,
             mock_volume_list):
@@ -3600,7 +3627,7 @@ class ConsoleManagerTests(helpers.ResetImageAPIVersionMixin, helpers.TestCase):
         api.cinder: ('volume_list',
                      'volume_get',),
         api.nova: ('get_microversion',),
-        api._nova: ('novaclient',),
+        api._nova: ('computeclient',),
     })
     def test_multiattach_volume_attach_to_multple_server(self):
         # Tests that a multiattach volume must be attached with compute API

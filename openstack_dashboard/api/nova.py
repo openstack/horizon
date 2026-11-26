@@ -27,6 +27,7 @@ from django.utils.translation import gettext_lazy as _
 from novaclient import exceptions as nova_exceptions
 from novaclient.v2 import instance_action as nova_instance_action
 from novaclient.v2 import servers as nova_servers
+from openstack.compute.v2 import server as sdk_server
 from openstack import utils as sdk_utils
 
 from horizon import exceptions as horizon_exceptions
@@ -247,6 +248,22 @@ def server_group_to_dict(server_group):
     """
     return server_group.to_dict(original_names=True, computed=False,
                                 ignore_none=True)
+
+
+def volume_attachment_to_dict(attachment):
+    """Serialize a volume attachment for Horizon's REST responses.
+
+    original_names asks for the names the compute API uses, volumeId rather
+    than volume_id, and ignore_none keeps the response to the fields nova
+    answered with. openstacksdk takes the server id from the request path
+    instead of from the response body, so it is not one of the fields
+    to_dict returns even though the compute API reports it.
+    """
+    result = attachment.to_dict(original_names=True, computed=False,
+                                ignore_none=True)
+    if attachment.server_id:
+        result['serverId'] = attachment.server_id
+    return result
 
 
 class QuotaSet(base.QuotaSet):
@@ -864,25 +881,33 @@ def instance_volume_attach(request, volume_id, instance_id, device):
     if volume.multiattach:
         version = get_microversion(request, 'multiattach')
         if version:
-            client = _nova.novaclient(request, version)
+            computeclient = _nova.computeclient(request, version)
         else:
             raise VolumeMultiattachNotSupported(
                 _('Multiattach volumes are not yet supported.'))
     else:
-        client = _nova.novaclient(request)
-    return client.volumes.create_server_volume(
-        instance_id, volume_id, device)
+        computeclient = _nova.computeclient(request)
+    # Nova picks a device name of its own when it is not given one, so leave
+    # the key out of the request rather than send a null device.
+    attrs = {'device': device} if device else {}
+    return computeclient.create_volume_attachment(instance_id, volume_id,
+                                                  **attrs)
 
 
 @profiler.trace
 def instance_volume_detach(request, instance_id, att_id):
-    return _nova.novaclient(request).volumes.delete_server_volume(instance_id,
-                                                                  att_id)
+    # The compute API addresses an attachment by the id of the volume it
+    # attaches, which is also what it reports as the attachment id. Hand the
+    # instance over as a resource rather than as an id, otherwise the SDK
+    # fetches the server to work out which of the two ids is which.
+    _nova.computeclient(request).delete_volume_attachment(
+        sdk_server.Server(id=instance_id), att_id, ignore_missing=False)
 
 
 @profiler.trace
 def instance_volumes_list(request, instance_id):
-    volumes = _nova.novaclient(request).volumes.get_server_volumes(instance_id)
+    volumes = list(
+        _nova.computeclient(request).volume_attachments(instance_id))
 
     for volume in volumes:
         volume_data = cinder.cinderclient(request).volumes.get(volume.id)

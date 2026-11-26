@@ -230,7 +230,8 @@ class Volumes(generic.View):
         http://localhost/api/nova/servers/abcd/volumes/
         """
         volumes = api.nova.instance_volumes_list(request, server_id)
-        return {'items': [s.to_dict() for s in volumes]}
+        return {'items': [api.nova.volume_attachment_to_dict(s)
+                          for s in volumes]}
 
 
 @urls.register

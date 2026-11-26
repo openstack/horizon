@@ -32,9 +32,11 @@ from openstack.compute.v2 import flavor as flavor_resource
 from openstack.compute.v2 import hypervisor as hypervisor_resource
 from openstack.compute.v2 import keypair as keypair_resource
 from openstack.compute.v2 import limits as limits_resource
+from openstack.compute.v2 import server as sdk_server_resource
 from openstack.compute.v2 import server_group as server_group_resource
 from openstack.compute.v2 import service as service_resource
 from openstack.compute.v2 import usage as usage_resource
+from openstack.compute.v2 import volume_attachment as volume_attachment_res
 from openstack import resource as sdk_resource
 from openstack.test import fakes
 
@@ -1369,3 +1371,132 @@ class ServerGroupApiTests(test.APIMockTestCase):
                           'project_id': 'project-1',
                           'user_id': 'user-1'},
                          api.nova.server_group_to_dict(servergroup))
+
+
+class VolumeAttachmentApiTests(test.APIMockTestCase):
+
+    def setUp(self):
+        super().setUp()
+        self.computeclient = mock.create_autospec(
+            compute_v2.Proxy, instance=True)
+        patcher = mock.patch.object(
+            api._nova, 'computeclient', return_value=self.computeclient)
+        self.mock_computeclient = patcher.start()
+        self.addCleanup(patcher.stop)
+
+        volume_get_patcher = mock.patch.object(api.nova.cinder, 'volume_get')
+        self.mock_volume_get = volume_get_patcher.start()
+        self.addCleanup(volume_get_patcher.stop)
+        self.mock_volume_get.return_value = mock.Mock(multiattach=False)
+
+    @staticmethod
+    def _attachment(**kwargs):
+        return volume_attachment_res.VolumeAttachment(
+            server_id='server-1', id='vol-1', volumeId='vol-1',
+            device='/dev/vdb', **kwargs)
+
+    def test_instance_volume_attach(self):
+        attachment = self._attachment()
+        self.computeclient.create_volume_attachment.return_value = attachment
+
+        ret_val = api.nova.instance_volume_attach(
+            self.request, 'vol-1', 'server-1', '/dev/vdb')
+
+        self.assertEqual(attachment, ret_val)
+        self.mock_computeclient.assert_called_once_with(self.request)
+        self.computeclient.create_volume_attachment.assert_called_once_with(
+            'server-1', 'vol-1', device='/dev/vdb')
+
+    def test_instance_volume_attach_without_a_device(self):
+        self.computeclient.create_volume_attachment.return_value = \
+            self._attachment()
+
+        api.nova.instance_volume_attach(self.request, 'vol-1', 'server-1',
+                                        None)
+
+        # Nova names the device itself when it is not given one, and the SDK
+        # would otherwise send an explicit null.
+        self.computeclient.create_volume_attachment.assert_called_once_with(
+            'server-1', 'vol-1')
+
+    @mock.patch.object(api.nova, 'get_microversion')
+    def test_instance_volume_attach_multiattach(self, mock_get_microversion):
+        self.mock_volume_get.return_value = mock.Mock(multiattach=True)
+        mock_get_microversion.return_value = '2.67'
+        self.computeclient.create_volume_attachment.return_value = \
+            self._attachment()
+
+        api.nova.instance_volume_attach(self.request, 'vol-1', 'server-1',
+                                        '/dev/vdb')
+
+        mock_get_microversion.assert_called_once_with(self.request,
+                                                      'multiattach')
+        self.mock_computeclient.assert_called_once_with(self.request, '2.67')
+
+    @mock.patch.object(api.nova, 'get_microversion')
+    def test_instance_volume_attach_multiattach_unsupported(
+            self, mock_get_microversion):
+        self.mock_volume_get.return_value = mock.Mock(multiattach=True)
+        mock_get_microversion.return_value = None
+
+        self.assertRaises(api.nova.VolumeMultiattachNotSupported,
+                          api.nova.instance_volume_attach,
+                          self.request, 'vol-1', 'server-1', '/dev/vdb')
+
+        self.computeclient.create_volume_attachment.assert_not_called()
+
+    def test_instance_volume_detach(self):
+        ret_val = api.nova.instance_volume_detach(self.request, 'server-1',
+                                                  'vol-1')
+
+        self.assertIsNone(ret_val)
+        self.computeclient.delete_volume_attachment.assert_called_once()
+        args, kwargs = self.computeclient.delete_volume_attachment.call_args
+        server, volume = args
+        # Handing the server over as a resource rather than as an id keeps
+        # the SDK from fetching it to tell the two ids apart.
+        self.assertIsInstance(server, sdk_server_resource.Server)
+        self.assertEqual('server-1', server.id)
+        self.assertEqual('vol-1', volume)
+        self.assertEqual({'ignore_missing': False}, kwargs)
+
+    @mock.patch.object(api.nova.cinder, 'cinderclient')
+    def test_instance_volumes_list(self, mock_cinderclient):
+        attachment = self._attachment()
+        self.computeclient.volume_attachments.return_value = iter([attachment])
+        volume_data = mock.Mock()
+        volume_data.name = 'my-volume'
+        mock_cinderclient.return_value.volumes.get.return_value = volume_data
+
+        ret_val = api.nova.instance_volumes_list(self.request, 'server-1')
+
+        self.assertEqual([attachment], ret_val)
+        # The attachment carries the name of the volume it attaches, which
+        # the compute API does not report.
+        self.assertEqual('my-volume', ret_val[0].name)
+        self.computeclient.volume_attachments.assert_called_once_with(
+            'server-1')
+        mock_cinderclient.return_value.volumes.get.assert_called_once_with(
+            'vol-1')
+
+    def test_volume_attachment_to_dict(self):
+        # The compute API reports the server id, but the SDK takes it from
+        # the request path rather than from the response body.
+        self.assertEqual({'id': 'vol-1',
+                          'volumeId': 'vol-1',
+                          'device': '/dev/vdb',
+                          'serverId': 'server-1'},
+                         api.nova.volume_attachment_to_dict(
+                             self._attachment()))
+
+    def test_volume_attachment_to_dict_keeps_the_id_without_one(self):
+        # Nova dropped the id field in microversion 2.89, where it was
+        # replaced by attachment_id and bdm_uuid. The SDK falls back to the
+        # volume id, which is what the id held, and Horizon reads it as one.
+        attachment = volume_attachment_res.VolumeAttachment(
+            server_id='server-1', volumeId='vol-1', device='/dev/vdb',
+            attachment_id='att-1', bdm_uuid='bdm-1',
+            delete_on_termination=False)
+
+        self.assertEqual('vol-1',
+                         api.nova.volume_attachment_to_dict(attachment)['id'])

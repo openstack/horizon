@@ -48,7 +48,7 @@ class OverviewTab(tabs.Tab):
         if volumes and not instance.image:
             try:
                 volume = api.cinder.volume_get(
-                    self.request, volume_id=instance.volumes[0].volumeId)
+                    self.request, volume_id=instance.volumes[0].volume_id)
             except Exception:
                 exceptions.handle(self.request,
                                   _('Failed to get attached volume.'))
