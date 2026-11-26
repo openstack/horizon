@@ -1204,13 +1204,29 @@ def remove_host_from_aggregate(request, aggregate_id, host):
 @profiler.trace
 def interface_attach(request,
                      server, port_id=None, net_id=None, fixed_ip=None):
-    return _nova.novaclient(request).servers.interface_attach(
-        server, port_id, net_id, fixed_ip)
+    # Nova matches the attachment body against a schema that takes no nulls,
+    # and the SDK sends every attribute it is handed, so pass on only the
+    # ones the caller gave a value for.
+    attrs = {}
+    if port_id:
+        attrs['port_id'] = port_id
+    if net_id:
+        attrs['net_id'] = net_id
+    if fixed_ip:
+        # The compute API takes a list of addresses where Horizon offers a
+        # single one.
+        attrs['fixed_ips'] = [{'ip_address': fixed_ip}]
+    return _nova.computeclient(request).create_server_interface(server,
+                                                                **attrs)
 
 
 @profiler.trace
 def interface_detach(request, server, port_id):
-    return _nova.novaclient(request).servers.interface_detach(server, port_id)
+    # novaclient raised a NotFound for an interface that is already gone and
+    # the form reports that back to the user, so keep doing so rather than
+    # take the SDK default of staying quiet.
+    _nova.computeclient(request).delete_server_interface(
+        port_id, server=server, ignore_missing=False)
 
 
 @profiler.trace
