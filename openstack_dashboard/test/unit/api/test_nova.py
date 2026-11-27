@@ -34,6 +34,7 @@ from openstack.compute.v2 import keypair as keypair_resource
 from openstack.compute.v2 import limits as limits_resource
 from openstack.compute.v2 import server as sdk_server_resource
 from openstack.compute.v2 import server_group as server_group_resource
+from openstack.compute.v2 import server_interface as server_interface_resource
 from openstack.compute.v2 import service as service_resource
 from openstack.compute.v2 import usage as usage_resource
 from openstack.compute.v2 import volume_attachment as volume_attachment_res
@@ -1500,3 +1501,79 @@ class VolumeAttachmentApiTests(test.APIMockTestCase):
 
         self.assertEqual('vol-1',
                          api.nova.volume_attachment_to_dict(attachment)['id'])
+
+
+class ServerInterfaceApiTests(test.APIMockTestCase):
+
+    def setUp(self):
+        super().setUp()
+        self.computeclient = mock.create_autospec(
+            compute_v2.Proxy, instance=True)
+        patcher = mock.patch.object(
+            api._nova, 'computeclient', return_value=self.computeclient)
+        self.mock_computeclient = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def _interface(**kwargs):
+        return server_interface_resource.ServerInterface(
+            server_id='server-1', port_id='port-1', net_id='net-1',
+            mac_addr='aa:bb:cc:dd:ee:ff', port_state='ACTIVE', **kwargs)
+
+    def test_interface_attach_by_port(self):
+        interface = self._interface()
+        self.computeclient.create_server_interface.return_value = interface
+
+        ret_val = api.nova.interface_attach(self.request, 'server-1',
+                                            port_id='port-1')
+
+        self.assertEqual(interface, ret_val)
+        self.mock_computeclient.assert_called_once_with(self.request)
+        self.computeclient.create_server_interface.assert_called_once_with(
+            'server-1', port_id='port-1')
+
+    def test_interface_attach_by_network(self):
+        self.computeclient.create_server_interface.return_value = \
+            self._interface()
+
+        api.nova.interface_attach(self.request, 'server-1', net_id='net-1')
+
+        self.computeclient.create_server_interface.assert_called_once_with(
+            'server-1', net_id='net-1')
+
+    def test_interface_attach_with_a_fixed_ip(self):
+        self.computeclient.create_server_interface.return_value = \
+            self._interface()
+
+        api.nova.interface_attach(self.request, 'server-1', net_id='net-1',
+                                  fixed_ip='10.0.0.5')
+
+        # The compute API takes a list of addresses where the form offers a
+        # single one.
+        self.computeclient.create_server_interface.assert_called_once_with(
+            'server-1', net_id='net-1',
+            fixed_ips=[{'ip_address': '10.0.0.5'}])
+
+    def test_interface_attach_sends_nothing_it_was_not_given(self):
+        # Attaching by network leaves the port out and the other way around.
+        # Nova matches the body against a schema that takes no nulls, so an
+        # attribute without a value has to be left out rather than sent as
+        # one.
+        self.computeclient.create_server_interface.return_value = \
+            self._interface()
+
+        api.nova.interface_attach(self.request, 'server-1', port_id=None,
+                                  net_id='net-1', fixed_ip=None)
+
+        self.computeclient.create_server_interface.assert_called_once_with(
+            'server-1', net_id='net-1')
+
+    def test_interface_detach(self):
+        ret_val = api.nova.interface_detach(self.request, 'server-1',
+                                            'port-1')
+
+        self.assertIsNone(ret_val)
+        # An interface that is already gone has to keep raising, the form
+        # reports it back to the user.
+        self.computeclient.delete_server_interface.assert_called_once_with(
+            'port-1', server='server-1', ignore_missing=False)
