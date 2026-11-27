@@ -13,7 +13,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: horizon\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2025-01-25 08:06+0900\n"
+"POT-Creation-Date: 2026-11-26 16:52+0000\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
@@ -42,6 +42,18 @@ msgstr ""
 msgid "10.0.0"
 msgstr "10.0.0"
 
+msgid "10.0.0.0b1"
+msgstr "10.0.0.0b1"
+
+msgid "10.0.0.0b2"
+msgstr "10.0.0.0b2"
+
+msgid "10.0.0.0b3"
+msgstr "10.0.0.0b3"
+
+msgid "10.0.0.0rc1"
+msgstr "10.0.0.0rc1"
+
 msgid "10.0.1"
 msgstr "10.0.1"
 
@@ -50,6 +62,18 @@ msgstr "10.0.2"
 
 msgid "11.0.0"
 msgstr "11.0.0"
+
+msgid "11.0.0.0b1"
+msgstr "11.0.0.0b1"
+
+msgid "11.0.0.0b2"
+msgstr "11.0.0.0b2"
+
+msgid "11.0.0.0b3"
+msgstr "11.0.0.0b3"
+
+msgid "11.0.0.0rc1"
+msgstr "11.0.0.0rc1"
 
 msgid "11.0.3"
 msgstr "11.0.3"
@@ -60,17 +84,35 @@ msgstr "11.0.4-22"
 msgid "12.0.0"
 msgstr "12.0.0"
 
+msgid "12.0.0.0b1"
+msgstr "12.0.0.0b1"
+
+msgid "12.0.0.0b2"
+msgstr "12.0.0.0b2"
+
+msgid "12.0.0.0b3"
+msgstr "12.0.0.0b3"
+
 msgid "12.0.3"
 msgstr "12.0.3"
 
 msgid "13.0.0"
 msgstr "13.0.0"
 
+msgid "13.0.0.0b1"
+msgstr "13.0.0.0b1"
+
 msgid "13.0.3"
 msgstr "13.0.3"
 
 msgid "14.0.0"
 msgstr "14.0.0"
+
+msgid "14.0.0.0b1"
+msgstr "14.0.0.0b1"
+
+msgid "14.0.0.0b2"
+msgstr "14.0.0.0b2"
 
 msgid "14.0.2"
 msgstr "14.0.2"
@@ -83,6 +125,9 @@ msgstr "14.1.0"
 
 msgid "15.0.0"
 msgstr "15.0.0"
+
+msgid "15.0.0.0b1"
+msgstr "15.0.0.0b1"
 
 msgid "15.1.0"
 msgstr "15.1.0"
@@ -98,6 +143,12 @@ msgstr "15.3.0"
 
 msgid "16.0.0"
 msgstr "16.0.0"
+
+msgid "16.0.0.0b1"
+msgstr "16.0.0.0b1"
+
+msgid "16.0.0.0b2"
+msgstr "16.0.0.0b2"
 
 msgid "16.2.0"
 msgstr "16.2.0"
@@ -116,6 +167,9 @@ msgstr "18.1.0"
 
 msgid "18.3.0"
 msgstr "18.3.0"
+
+msgid "18.5.0"
+msgstr "18.5.0"
 
 msgid "18.6.0"
 msgstr "18.6.0"
@@ -346,6 +400,25 @@ msgid ""
 msgstr ""
 "MKS Konsolenunterstützung hinzugefügt. Der Blueprint ist hier: [`<https://"
 "blueprints.launchpad.net/horizon/+spec/support-mks-console-type>`_]"
+
+msgid ""
+"Add a new setting OVERVIEW_DAYS_RANGE. It defines the default date range in "
+"the Overview panel meters - either today minus N days (if the value is "
+"integer N), or from the beginning of the current month until today (if set "
+"to None). This setting is be used to limit the amount of data fetched by "
+"default when rendering the Overview panel. The default value is 1, which "
+"differs from the past behaviour, since it caused serious lags on large "
+"deployments (`bug 1508571 <https://bugs.launchpad.net/horizon/"
+"+bug/1508571>`__)."
+msgstr ""
+"Neue Einstellung OVERVIEW_DAYS_RANGE hinzugefügt. Sie gibt den "
+"Standardbereich für die Datums auf dem Übersichtspaneel der Messinstrumente "
+"an. Entweder dies ist Heute minus N Tage (für ein ganzzahliges N), oder es "
+"ist von Beginn des aktuellen Monats bis Heute (wenn \"none\"). Die "
+"Einstellung dient der Begrenzung der zu holenden Daten für die Darstellung "
+"des Ubersichtspaneels. Der Standardwert ist 1 und das Verhalten somit anders "
+"als zuvor, was zu langen Verzögerungen in großen Umgebungen führte (`bug "
+"1508571 <https://bugs.launchpad.net/horizon/+bug/1508571>`__)."
 
 msgid ""
 "Add a new setting OVERVIEW_DAYS_RANGE. It defines the default date range in "
@@ -2471,6 +2544,17 @@ msgstr ""
 "Neutron Netzwerk-Backend."
 
 msgid ""
+"Neutron provider network configuration now becomes more flexible so that "
+"operators can configure various provider network parameters including new "
+"network type, segmentation ID ranges and so on based on neutron network back-"
+"ends they use."
+msgstr ""
+"Die Neutron Anbieternetzwerkkonfiguration wird flexibler, so dass der "
+"Betreiber verschiedene Anbieternetzwerkparameter einschließlich Netzwerktyp, "
+"Segmentierungs-ID u.s.w. konfigurieren kann, abhängig vom verwendeten "
+"Neutron Netzwerk-Backend."
+
+msgid ""
 "Neutron provider network types for Midonet are now supported. To enable "
 "them, specify these network types in ``supported_provider_types`` in the "
 "configuration file."
@@ -3671,6 +3755,15 @@ msgstr ""
 "Die oslo concurrency Minimalanforderung wurde von 3.5.0 auf 3.7.1 angehoben"
 
 msgid ""
+"The output from the Glance image list API has changed between v1 and v2 such "
+"that admins logged into Horizon will now see all images in the cloud on the "
+"Project->Compute->Images panel."
+msgstr ""
+"Die Ausgabe der Glance Abbild Listen API hat sich v1 auf v2 so geändert, "
+"dass an Horizon angemeldete Admins jetzt alle Abbilder in der Cloud im "
+"Projekt->Compute->Abbilder Paneel sehen."
+
+msgid ""
 "The overall structure of the page layout in Horizon has been altered. "
 "Existing templates by 3rd parties to override page templates may require "
 "some rework."
@@ -4500,6 +4593,15 @@ msgstr ""
 "[`blueprint pagination-for-flavor <https://blueprints.launchpad.net/horizon/"
 "+spec/pagination-for-flavor>`_] Vorwärts- und Rückwärts-Paginierung zum "
 "Varienten-Paneel hinzugefügt"
+
+msgid ""
+"[`bug 1585682 <https://bugs.launchpad.net/horizon/+bug/1585682>`__] Horizon "
+"now properly versions Keystone webpath endpoints (URLs like ``http://"
+"<hostip>/identity`` instead of ``http://<hostip>:5000``)."
+msgstr ""
+"[`bug 1585682 <https://bugs.launchpad.net/horizon/+bug/1585682>`__] Horizon "
+"versioniert Keystone webpath endpoints richtig (URLs wie ``http://<hostip>/"
+"identity`` anstelle von ``http://<hostip>:5000``)."
 
 msgid ""
 "[`bug 1618235 <https://bugs.launchpad.net/horizon/+bug/1618235>`__] User can "
