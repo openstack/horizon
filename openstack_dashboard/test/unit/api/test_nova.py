@@ -24,7 +24,6 @@ from django.test.utils import override_settings
 
 from novaclient import exceptions as nova_exceptions
 from novaclient.v2 import quotas
-from novaclient.v2 import servers
 
 import openstack.compute.v2 as compute_v2
 from openstack.compute.v2 import availability_zone as az_resource
@@ -108,34 +107,6 @@ class ComputeApiTests(test.APIMockTestCase):
             api.nova.get_microversion(request, 'multiattach')
 
         self.assertEqual(2, novaclient.versions.get_current.call_count)
-
-    @mock.patch.object(api._nova, 'novaclient')
-    def test_server_reboot(self, mock_novaclient):
-        server = self.servers.first()
-        HARDNESS = servers.REBOOT_HARD
-
-        novaclient = mock_novaclient.return_value
-        novaclient.servers.reboot.return_value = None
-
-        ret_val = api.nova.server_reboot(self.request, server.id)
-
-        self.assertIsNone(ret_val)
-        novaclient.servers.reboot.assert_called_once_with(
-            server.id, HARDNESS)
-
-    @mock.patch.object(api._nova, 'novaclient')
-    def test_server_soft_reboot(self, mock_novaclient):
-        server = self.servers.first()
-        HARDNESS = servers.REBOOT_SOFT
-
-        novaclient = mock_novaclient.return_value
-        novaclient.servers.reboot.return_value = None
-
-        ret_val = api.nova.server_reboot(self.request, server.id, HARDNESS)
-
-        self.assertIsNone(ret_val)
-        novaclient.servers.reboot.assert_called_once_with(
-            server.id, HARDNESS)
 
     @mock.patch.object(api._nova, 'novaclient')
     def test_server_vnc_console(self, mock_novaclient):
@@ -282,35 +253,6 @@ class ComputeApiTests(test.APIMockTestCase):
         self.assertIsInstance(ret_val, api.nova.Server)
         novaclient.versions.get_current.assert_called_once_with()
         novaclient.servers.get.assert_called_once_with(server.id)
-
-    @mock.patch.object(api._nova, 'novaclient')
-    def test_server_metadata_update(self, mock_novaclient):
-        server = self.servers.first()
-        metadata = {'foo': 'bar'}
-
-        novaclient = mock_novaclient.return_value
-        novaclient.servers.set_meta.return_value = None
-
-        ret_val = api.nova.server_metadata_update(self.request,
-                                                  server.id,
-                                                  metadata)
-        self.assertIsNone(ret_val)
-        novaclient.servers.set_meta.assert_called_once_with(server.id,
-                                                            metadata)
-
-    @mock.patch.object(api._nova, 'novaclient')
-    def test_server_metadata_delete(self, mock_novaclient):
-        server = self.servers.first()
-        keys = ['a', 'b']
-
-        novaclient = mock_novaclient.return_value
-        novaclient.servers.delete_meta.return_value = None
-
-        ret_val = api.nova.server_metadata_delete(self.request,
-                                                  server.id,
-                                                  keys)
-        self.assertIsNone(ret_val)
-        novaclient.servers.delete_meta.assert_called_once_with(server.id, keys)
 
     @mock.patch.object(api._nova, 'novaclient')
     def test_cold_migrate_host_succeed(self, mock_novaclient):
@@ -1577,3 +1519,178 @@ class ServerInterfaceApiTests(test.APIMockTestCase):
         # reports it back to the user.
         self.computeclient.delete_server_interface.assert_called_once_with(
             'port-1', server='server-1', ignore_missing=False)
+
+
+class ServerActionApiTests(test.APIMockTestCase):
+
+    def setUp(self):
+        super().setUp()
+        self.computeclient = mock.create_autospec(
+            compute_v2.Proxy, instance=True)
+        patcher = mock.patch.object(
+            api._nova, 'computeclient', return_value=self.computeclient)
+        self.mock_computeclient = patcher.start()
+        self.addCleanup(patcher.stop)
+
+        microversion_patcher = mock.patch.object(
+            api.nova, 'get_microversion', return_value='2.60')
+        self.mock_get_microversion = microversion_patcher.start()
+        self.addCleanup(microversion_patcher.stop)
+
+    def test_plain_actions(self):
+        # The actions that take nothing but the server and answer with
+        # nothing, so that each one is pinned to the proxy method it calls.
+        actions = [
+            ('server_pause', 'pause_server'),
+            ('server_unpause', 'unpause_server'),
+            ('server_suspend', 'suspend_server'),
+            ('server_resume', 'resume_server'),
+            ('server_shelve', 'shelve_server'),
+            ('server_unshelve', 'unshelve_server'),
+            ('server_start', 'start_server'),
+            ('server_stop', 'stop_server'),
+            ('server_migrate', 'migrate_server'),
+            ('server_confirm_resize', 'confirm_server_resize'),
+            ('server_revert_resize', 'revert_server_resize'),
+            ('server_unrescue', 'unrescue_server'),
+        ]
+        for api_name, proxy_name in actions:
+            with self.subTest(action=api_name):
+                self.computeclient.reset_mock()
+
+                ret_val = getattr(api.nova, api_name)(self.request, 'server-1')
+
+                self.assertIsNone(ret_val)
+                getattr(self.computeclient,
+                        proxy_name).assert_called_once_with('server-1')
+
+    def test_server_reboot(self):
+        api.nova.server_reboot(self.request, 'server-1')
+
+        self.computeclient.reboot_server.assert_called_once_with('server-1',
+                                                                 'HARD')
+
+    def test_server_soft_reboot(self):
+        api.nova.server_reboot(self.request, 'server-1', soft_reboot=True)
+
+        self.computeclient.reboot_server.assert_called_once_with('server-1',
+                                                                 'SOFT')
+
+    def test_server_delete(self):
+        api.nova.server_delete(self.request, 'server-1')
+
+        # A server that is already gone has to keep raising, the delete
+        # action reports it back to the user.
+        self.computeclient.delete_server.assert_called_once_with(
+            'server-1', ignore_missing=False)
+        # The listing view reads this back to notice its own deletion.
+        self.assertEqual('server-1', self.request.session['server_deleted'])
+
+    def test_server_lock(self):
+        api.nova.server_lock(self.request, 'server-1')
+
+        self.mock_get_microversion.assert_called_once_with(
+            self.request, 'locked_attribute')
+        self.mock_computeclient.assert_called_once_with(self.request, '2.60')
+        self.computeclient.lock_server.assert_called_once_with('server-1')
+
+    def test_server_unlock(self):
+        api.nova.server_unlock(self.request, 'server-1')
+
+        self.mock_get_microversion.assert_called_once_with(
+            self.request, 'locked_attribute')
+        self.computeclient.unlock_server.assert_called_once_with('server-1')
+
+    def test_server_rescue(self):
+        api.nova.server_rescue(self.request, 'server-1', password='secret',
+                               image='image-1')
+
+        self.mock_get_microversion.assert_called_once_with(
+            self.request, 'rescue_instance_volume_based')
+        self.computeclient.rescue_server.assert_called_once_with(
+            'server-1', admin_pass='secret', image='image-1')
+
+    def test_server_live_migrate(self):
+        api.nova.server_live_migrate(self.request, 'server-1', 'host-1',
+                                     block_migration=True,
+                                     disk_over_commit=True)
+
+        self.mock_get_microversion.assert_called_once_with(self.request,
+                                                           'live_migrate')
+        self.computeclient.live_migrate_server.assert_called_once_with(
+            'server-1', host='host-1', block_migration=True,
+            disk_over_commit=True)
+
+    def test_server_change_password(self):
+        api.nova.server_change_password(self.request, 'server-1', 'secret')
+
+        self.computeclient.change_server_password.assert_called_once_with(
+            'server-1', 'secret')
+
+    def test_server_metadata_update(self):
+        api.nova.server_metadata_update(self.request, 'server-1',
+                                        {'foo': 'bar'})
+
+        # The SDK takes the metadata as keyword arguments.
+        self.computeclient.set_server_metadata.assert_called_once_with(
+            'server-1', foo='bar')
+
+    def test_server_metadata_delete(self):
+        api.nova.server_metadata_delete(self.request, 'server-1', ['a', 'b'])
+
+        self.computeclient.delete_server_metadata.assert_called_once_with(
+            'server-1', ['a', 'b'])
+
+    def test_server_console_output(self):
+        self.computeclient.get_server_console_output.return_value = {
+            'output': 'this\nis\ncool'}
+
+        ret_val = api.nova.server_console_output(self.request, 'server-1',
+                                                 tail_length=3)
+
+        # The SDK answers with the whole action response where the console
+        # views and the REST API read the log as text.
+        self.assertEqual('this\nis\ncool', ret_val)
+        self.computeclient.get_server_console_output.assert_called_once_with(
+            'server-1', length=3)
+
+    def test_server_console_output_without_any(self):
+        self.computeclient.get_server_console_output.return_value = {}
+
+        self.assertEqual('', api.nova.server_console_output(self.request,
+                                                            'server-1'))
+
+    def test_get_password(self):
+        self.computeclient.get_server_password.return_value = 'ciphered'
+
+        ret_val = api.nova.get_password(self.request, 'server-1')
+
+        self.assertEqual('ciphered', ret_val)
+        self.computeclient.get_server_password.assert_called_once_with(
+            'server-1')
+
+    @mock.patch.object(api.nova.nova_crypto, 'decrypt_password')
+    def test_get_password_with_a_private_key(self, mock_decrypt):
+        # Horizon decrypts in the browser and never passes a key, but the
+        # argument is public and the SDK only reads the ciphered password.
+        self.computeclient.get_server_password.return_value = 'ciphered'
+        mock_decrypt.return_value = 'plain'
+
+        ret_val = api.nova.get_password(self.request, 'server-1', 'a-key')
+
+        self.assertEqual('plain', ret_val)
+        mock_decrypt.assert_called_once_with('a-key', 'ciphered')
+
+    @mock.patch.object(api.nova.sdk_server, 'Server')
+    def test_snapshot_create(self, mock_server):
+        mock_server.return_value.create_image.return_value = 'image-1'
+
+        ret_val = api.nova.snapshot_create(self.request, 'server-1', 'snap')
+
+        # The REST API hands the image id straight to the browser, where
+        # create_server_image would have looked the image up in glance only
+        # to return a resource.
+        self.assertEqual('image-1', ret_val)
+        mock_server.assert_called_once_with(id='server-1')
+        mock_server.return_value.create_image.assert_called_once_with(
+            self.computeclient, 'snap')

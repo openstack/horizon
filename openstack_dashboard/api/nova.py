@@ -24,9 +24,9 @@ from operator import attrgetter
 
 from django.utils.translation import gettext_lazy as _
 
+from novaclient import crypto as nova_crypto
 from novaclient import exceptions as nova_exceptions
 from novaclient.v2 import instance_action as nova_instance_action
-from novaclient.v2 import servers as nova_servers
 from openstack.compute.v2 import server as sdk_server
 from openstack import utils as sdk_utils
 
@@ -470,7 +470,11 @@ def flavor_extra_set(request, flavor_id, metadata):
 
 @profiler.trace
 def snapshot_create(request, instance_id, name):
-    return _nova.novaclient(request).servers.create_image(instance_id, name)
+    # create_server_image looks the new image up in glance so that it can
+    # return it as a resource, while Horizon and its REST API only ever want
+    # the id the compute API answers with, so skip the extra lookup.
+    computeclient = _nova.computeclient(request)
+    return sdk_server.Server(id=instance_id).create_image(computeclient, name)
 
 
 @profiler.trace
@@ -545,7 +549,11 @@ def server_create(request, name, image, flavor, key_name, user_data,
 
 @profiler.trace
 def server_delete(request, instance_id):
-    _nova.novaclient(request).servers.delete(instance_id)
+    # novaclient raised a NotFound for a server that is already gone and the
+    # delete action reports that back to the user, so keep doing so rather
+    # than take the SDK default of staying quiet.
+    _nova.computeclient(request).delete_server(instance_id,
+                                               ignore_missing=False)
     # Session is available and consistent for the current view
     # among Horizon django servers even in load-balancing setup,
     # so only the view listing the servers will recognize it as
@@ -642,46 +650,47 @@ def server_list(request, search_opts=None, detailed=True):
 @profiler.trace
 def server_console_output(request, instance_id, tail_length=None):
     """Gets console output of an instance."""
-    nc = _nova.novaclient(request)
-    return nc.servers.get_console_output(instance_id, length=tail_length)
+    # The SDK hands back the whole action response where novaclient returned
+    # the log on its own, and the console views and the REST API read text.
+    console = _nova.computeclient(request).get_server_console_output(
+        instance_id, length=tail_length)
+    return console.get('output', '')
 
 
 @profiler.trace
 def server_pause(request, instance_id):
-    _nova.novaclient(request).servers.pause(instance_id)
+    _nova.computeclient(request).pause_server(instance_id)
 
 
 @profiler.trace
 def server_unpause(request, instance_id):
-    _nova.novaclient(request).servers.unpause(instance_id)
+    _nova.computeclient(request).unpause_server(instance_id)
 
 
 @profiler.trace
 def server_suspend(request, instance_id):
-    _nova.novaclient(request).servers.suspend(instance_id)
+    _nova.computeclient(request).suspend_server(instance_id)
 
 
 @profiler.trace
 def server_resume(request, instance_id):
-    _nova.novaclient(request).servers.resume(instance_id)
+    _nova.computeclient(request).resume_server(instance_id)
 
 
 @profiler.trace
 def server_shelve(request, instance_id):
-    _nova.novaclient(request).servers.shelve(instance_id)
+    _nova.computeclient(request).shelve_server(instance_id)
 
 
 @profiler.trace
 def server_unshelve(request, instance_id):
-    _nova.novaclient(request).servers.unshelve(instance_id)
+    _nova.computeclient(request).unshelve_server(instance_id)
 
 
 @profiler.trace
 def server_reboot(request, instance_id, soft_reboot=False):
-    hardness = nova_servers.REBOOT_HARD
-    if soft_reboot:
-        hardness = nova_servers.REBOOT_SOFT
-    _nova.novaclient(request).servers.reboot(instance_id, hardness)
+    reboot_type = 'SOFT' if soft_reboot else 'HARD'
+    _nova.computeclient(request).reboot_server(instance_id, reboot_type)
 
 
 @profiler.trace
@@ -697,8 +706,7 @@ def server_rebuild(request, instance_id, image_id, password=None,
 
 @profiler.trace
 def server_change_password(request, instance_id, password=None):
-    nc = _nova.get_novaclient_with_instance_desc(request)
-    return nc.servers.change_password(instance_id, password)
+    _nova.computeclient(request).change_server_password(instance_id, password)
 
 
 @profiler.trace
@@ -710,19 +718,25 @@ def server_update(request, instance_id, name, description=None):
 
 @profiler.trace
 def server_migrate(request, instance_id):
-    _nova.novaclient(request).servers.migrate(instance_id)
+    _nova.computeclient(request).migrate_server(instance_id)
 
 
 @profiler.trace
 def server_live_migrate(request, instance_id, host, block_migration=False,
                         disk_over_commit=False):
     microversion = get_microversion(request, "live_migrate")
-    _nova.novaclient(request, version=microversion).servers.live_migrate(
-        instance_id, host,
-        block_migration,
-        disk_over_commit)
+    # The SDK drops disk_over_commit by itself from microversion 2.25 on,
+    # where the compute API stopped taking it.
+    _nova.computeclient(request, microversion).live_migrate_server(
+        instance_id, host=host,
+        block_migration=block_migration,
+        disk_over_commit=disk_over_commit)
 
 
+# TODO(sdk-nova): openstacksdk builds the resize action body out of the
+# flavor alone, with nowhere to put OS-DCF:diskConfig, and the resize
+# workflow offers that as the Disk Partition choice. Keep novaclient here
+# until the SDK can send it.
 @profiler.trace
 def server_resize(request, instance_id, flavor, disk_config=None, **kwargs):
     _nova.novaclient(request).servers.resize(instance_id, flavor,
@@ -731,59 +745,56 @@ def server_resize(request, instance_id, flavor, disk_config=None, **kwargs):
 
 @profiler.trace
 def server_confirm_resize(request, instance_id):
-    _nova.novaclient(request).servers.confirm_resize(instance_id)
+    _nova.computeclient(request).confirm_server_resize(instance_id)
 
 
 @profiler.trace
 def server_revert_resize(request, instance_id):
-    _nova.novaclient(request).servers.revert_resize(instance_id)
+    _nova.computeclient(request).revert_server_resize(instance_id)
 
 
 @profiler.trace
 def server_start(request, instance_id):
-    _nova.novaclient(request).servers.start(instance_id)
+    _nova.computeclient(request).start_server(instance_id)
 
 
 @profiler.trace
 def server_stop(request, instance_id):
-    _nova.novaclient(request).servers.stop(instance_id)
+    _nova.computeclient(request).stop_server(instance_id)
 
 
 @profiler.trace
 def server_lock(request, instance_id):
     microversion = get_microversion(request, "locked_attribute")
-    _nova.novaclient(request, version=microversion).servers.lock(instance_id)
+    _nova.computeclient(request, microversion).lock_server(instance_id)
 
 
 @profiler.trace
 def server_unlock(request, instance_id):
     microversion = get_microversion(request, "locked_attribute")
-    _nova.novaclient(request, version=microversion).servers.unlock(instance_id)
+    _nova.computeclient(request, microversion).unlock_server(instance_id)
 
 
 @profiler.trace
 def server_metadata_update(request, instance_id, metadata):
-    _nova.novaclient(request).servers.set_meta(instance_id, metadata)
+    _nova.computeclient(request).set_server_metadata(instance_id, **metadata)
 
 
 @profiler.trace
 def server_metadata_delete(request, instance_id, keys):
-    _nova.novaclient(request).servers.delete_meta(instance_id, keys)
+    _nova.computeclient(request).delete_server_metadata(instance_id, keys)
 
 
 @profiler.trace
 def server_rescue(request, instance_id, password=None, image=None):
     microversion = get_microversion(request, "rescue_instance_volume_based")
-    _nova.novaclient(request, version=microversion).servers.rescue(
-        instance_id,
-        password=password,
-        image=image
-    )
+    _nova.computeclient(request, microversion).rescue_server(
+        instance_id, admin_pass=password, image=image)
 
 
 @profiler.trace
 def server_unrescue(request, instance_id):
-    _nova.novaclient(request).servers.unrescue(instance_id)
+    _nova.computeclient(request).unrescue_server(instance_id)
 
 
 @profiler.trace
@@ -870,8 +881,16 @@ def usage_list(request, start, end):
 
 @profiler.trace
 def get_password(request, instance_id, private_key=None):
-    return _nova.novaclient(request).servers.get_password(instance_id,
-                                                          private_key)
+    password = _nova.computeclient(request).get_server_password(instance_id)
+    if private_key and password:
+        # The SDK only reads the ciphered password, so keep using the helper
+        # novaclient decrypted it with. Horizon itself decrypts in the
+        # browser and never passes a key, but the argument is public.
+        try:
+            password = nova_crypto.decrypt_password(private_key, password)
+        except Exception as exc:
+            password = '%sFailed to decrypt:\n%s' % (exc, password)
+    return password
 
 
 @profiler.trace
