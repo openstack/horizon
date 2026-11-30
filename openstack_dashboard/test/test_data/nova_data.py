@@ -24,6 +24,7 @@ from openstack.compute.v2 import availability_zone as az_resource
 from openstack.compute.v2 import flavor as sdk_flavor
 from openstack.compute.v2 import hypervisor as hypervisor_resource
 from openstack.compute.v2 import server_group as server_group_resource
+from openstack.compute.v2 import server_remote_console as console_resource
 from openstack.compute.v2 import service as service_resource
 from openstack.compute.v2 import usage as usage_resource
 from openstack.compute.v2 import volume_attachment as volume_attachment_resource
@@ -355,38 +356,26 @@ def data(TEST):
                               json.loads(SERVER_DATA % vals)['server'])
     TEST.servers.add(server_1, server_2, server_3, server_4, server_5)
 
-    # VNC Console Data
-    console = {
-        'console': {
-            'url': 'http://example.com:6080/vnc_auto.html',
-            'type': 'novnc'
-        }
-    }
-    TEST.servers.vnc_console_data = console
-    # SPICE Console Data
-    console = {
-        'console': {
-            'url': 'http://example.com:6080/spice_auto.html',
-            'type': 'spice'
-        }
-    }
-    TEST.servers.spice_console_data = console
-    # RDP Console Data
-    console = {
-        'console': {
-            'url': 'http://example.com:6080/rdp_auto.html',
-            'type': 'rdp'
-        }
-    }
-    TEST.servers.rdp_console_data = console
-    # MKS Console Data
-    console = {
-        'remote_console': {
-            'url': 'http://example.com:6080/mks_auto.html',
-            'type': 'mks'
-        }
-    }
-    TEST.servers.mks_console_data = console
+    # Remote console data, as the compute API answers the remote-consoles
+    # call with. The protocol is the one it reads off the console type.
+    TEST.servers.vnc_console_data = console_resource.ServerRemoteConsole(
+        server_id=TEST.servers.first().id, protocol='vnc', type='novnc',
+        url='http://example.com:6080/vnc_auto.html')
+    TEST.servers.spice_console_data = \
+        console_resource.ServerRemoteConsole(
+            server_id=TEST.servers.first().id, protocol='spice',
+            type='spice-html5',
+            url='http://example.com:6080/spice_auto.html')
+    TEST.servers.rdp_console_data = console_resource.ServerRemoteConsole(
+        server_id=TEST.servers.first().id, protocol='rdp', type='rdp-html5',
+        url='http://example.com:6080/rdp_auto.html')
+    TEST.servers.serial_console_data = \
+        console_resource.ServerRemoteConsole(
+            server_id=TEST.servers.first().id, protocol='serial',
+            type='serial', url='ws://example.com:6083/')
+    TEST.servers.mks_console_data = console_resource.ServerRemoteConsole(
+        server_id=TEST.servers.first().id, protocol='mks', type='webmks',
+        url='http://example.com:6080/mks_auto.html')
 
     # Usage
     usage_vals = {"tenant_id": TEST.tenant.id,

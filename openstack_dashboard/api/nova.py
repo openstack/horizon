@@ -87,41 +87,41 @@ class VolumeMultiattachNotSupported(horizon_exceptions.HorizonException):
 
 
 class VNCConsole(base.APIDictWrapper):
-    """Wrapper for the "console" dictionary.
+    """Wrapper for a VNC remote console.
 
-    Returned by the novaclient.servers.get_vnc_console method.
+    Returned by the compute API as a remote_console object.
     """
     _attrs = ['url', 'type']
 
 
 class SPICEConsole(base.APIDictWrapper):
-    """Wrapper for the "console" dictionary.
+    """Wrapper for a SPICE remote console.
 
-    Returned by the novaclient.servers.get_spice_console method.
+    Returned by the compute API as a remote_console object.
     """
     _attrs = ['url', 'type']
 
 
 class RDPConsole(base.APIDictWrapper):
-    """Wrapper for the "console" dictionary.
+    """Wrapper for a RDP remote console.
 
-    Returned by the novaclient.servers.get_rdp_console method.
+    Returned by the compute API as a remote_console object.
     """
     _attrs = ['url', 'type']
 
 
 class SerialConsole(base.APIDictWrapper):
-    """Wrapper for the "console" dictionary.
+    """Wrapper for a serial remote console.
 
-    Returned by the novaclient.servers.get_serial_console method.
+    Returned by the compute API as a remote_console object.
     """
     _attrs = ['url', 'type']
 
 
 class MKSConsole(base.APIDictWrapper):
-    """Wrapper for the "console" dictionary.
+    """Wrapper for a MKS remote console.
 
-    Returned by the novaclient.servers.get_mks_console method.
+    Returned by the compute API as a remote_console object.
     """
     _attrs = ['url', 'type']
 
@@ -278,40 +278,46 @@ class QuotaSet(base.QuotaSet):
     }
 
 
+# Nova took the per-type console actions, os-getVNCConsole and its kin, out
+# of the API in microversion 2.6 and put the remote-consoles API in their
+# place. novaclient kept asking for the old ones because Horizon talks to it
+# at 2.0, where they still answer, while openstacksdk negotiates the
+# server's maximum microversion, where they do not. The MKS console already
+# went through the new API, so the rest follow it here. openstacksdk derives
+# the protocol from the console type, so only the type has to be named.
+def _remote_console(request, instance_id, console_type, microversion=None):
+    return _nova.computeclient(request, microversion).\
+        create_server_remote_console(instance_id, type=console_type)
+
+
 @profiler.trace
 def server_vnc_console(request, instance_id, console_type='novnc'):
-    nc = _nova.novaclient(request)
-    console = nc.servers.get_vnc_console(instance_id, console_type)
-    return VNCConsole(console['console'])
+    return VNCConsole(_remote_console(request, instance_id, console_type))
 
 
 @profiler.trace
 def server_spice_console(request, instance_id, console_type='spice-html5'):
-    nc = _nova.novaclient(request)
-    console = nc.servers.get_spice_console(instance_id, console_type)
-    return SPICEConsole(console['console'])
+    return SPICEConsole(_remote_console(request, instance_id, console_type))
 
 
 @profiler.trace
 def server_rdp_console(request, instance_id, console_type='rdp-html5'):
-    nc = _nova.novaclient(request)
-    console = nc.servers.get_rdp_console(instance_id, console_type)
-    return RDPConsole(console['console'])
+    return RDPConsole(_remote_console(request, instance_id, console_type))
 
 
 @profiler.trace
 def server_serial_console(request, instance_id, console_type='serial'):
-    nc = _nova.novaclient(request)
-    console = nc.servers.get_serial_console(instance_id, console_type)
-    return SerialConsole(console['console'])
+    return SerialConsole(_remote_console(request, instance_id, console_type))
 
 
 @profiler.trace
 def server_mks_console(request, instance_id):
-    microver = get_microversion(request, "remote_console_mks")
-    nc = _nova.novaclient(request, microver)
-    console = nc.servers.get_mks_console(instance_id)
-    return MKSConsole(console['remote_console'])
+    # The compute API only grew the MKS console in microversion 2.8, so keep
+    # asking for a version that has it rather than let the SDK find out the
+    # hard way on an older cloud.
+    microversion = get_microversion(request, "remote_console_mks")
+    return MKSConsole(_remote_console(request, instance_id, 'webmks',
+                                      microversion))
 
 
 @profiler.trace

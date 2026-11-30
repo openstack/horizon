@@ -22,6 +22,7 @@ from django.conf import settings
 from django import http
 from django.test.utils import override_settings
 
+from novaclient import api_versions
 from novaclient import exceptions as nova_exceptions
 from novaclient.v2 import quotas
 
@@ -107,71 +108,6 @@ class ComputeApiTests(test.APIMockTestCase):
             api.nova.get_microversion(request, 'multiattach')
 
         self.assertEqual(2, novaclient.versions.get_current.call_count)
-
-    @mock.patch.object(api._nova, 'novaclient')
-    def test_server_vnc_console(self, mock_novaclient):
-        server = self.servers.first()
-        console = self.servers.vnc_console_data
-        console_type = console["console"]["type"]
-
-        novaclient = mock_novaclient.return_value
-        novaclient.servers.get_vnc_console.return_value = console
-
-        ret_val = api.nova.server_vnc_console(self.request,
-                                              server.id,
-                                              console_type)
-
-        self.assertIsInstance(ret_val, api.nova.VNCConsole)
-        novaclient.servers.get_vnc_console.assert_called_once_with(
-            server.id, console_type)
-
-    @mock.patch.object(api._nova, 'novaclient')
-    def test_server_spice_console(self, mock_novaclient):
-        server = self.servers.first()
-        console = self.servers.spice_console_data
-        console_type = console["console"]["type"]
-
-        novaclient = mock_novaclient.return_value
-        novaclient.servers.get_spice_console.return_value = console
-
-        ret_val = api.nova.server_spice_console(self.request,
-                                                server.id,
-                                                console_type)
-        self.assertIsInstance(ret_val, api.nova.SPICEConsole)
-        novaclient.servers.get_spice_console.assert_called_once_with(
-            server.id, console_type)
-
-    @mock.patch.object(api._nova, 'novaclient')
-    def test_server_rdp_console(self, mock_novaclient):
-        server = self.servers.first()
-        console = self.servers.rdp_console_data
-        console_type = console["console"]["type"]
-
-        novaclient = mock_novaclient.return_value
-        novaclient.servers.get_rdp_console.return_value = console
-
-        ret_val = api.nova.server_rdp_console(self.request,
-                                              server.id,
-                                              console_type)
-        self.assertIsInstance(ret_val, api.nova.RDPConsole)
-        novaclient.servers.get_rdp_console.assert_called_once_with(
-            server.id, console_type)
-
-    @mock.patch.object(api._nova, 'novaclient')
-    def test_server_mks_console(self, mock_novaclient):
-        server = self.servers.first()
-        console = self.servers.mks_console_data
-
-        novaclient = mock_novaclient.return_value
-        self._mock_current_version(novaclient, '2.53')
-        novaclient.servers.get_mks_console.return_value = console
-
-        ret_val = api.nova.server_mks_console(self.request,
-                                              server.id)
-        self.assertIsInstance(ret_val, api.nova.MKSConsole)
-        novaclient.versions.get_current.assert_called_once_with()
-        novaclient.servers.get_mks_console.assert_called_once_with(
-            server.id)
 
     @mock.patch.object(api._nova, 'novaclient')
     def test_server_list(self, mock_novaclient):
@@ -1694,3 +1630,78 @@ class ServerActionApiTests(test.APIMockTestCase):
         mock_server.assert_called_once_with(id='server-1')
         mock_server.return_value.create_image.assert_called_once_with(
             self.computeclient, 'snap')
+
+
+class ConsoleApiTests(test.APIMockTestCase):
+
+    def setUp(self):
+        super().setUp()
+        self.computeclient = mock.create_autospec(
+            compute_v2.Proxy, instance=True)
+        patcher = mock.patch.object(
+            api._nova, 'computeclient', return_value=self.computeclient)
+        self.mock_computeclient = patcher.start()
+        self.addCleanup(patcher.stop)
+
+        microversion = api_versions.APIVersion('2.53')
+        microversion_patcher = mock.patch.object(
+            api.nova, 'get_microversion', return_value=microversion)
+        self.mock_get_microversion = microversion_patcher.start()
+        self.addCleanup(microversion_patcher.stop)
+
+    def test_consoles(self):
+        # Every console type now goes through the remote-consoles API, which
+        # the compute API has offered since microversion 2.6 in place of the
+        # os-get*Console actions it dropped there.
+        consoles = [
+            ('server_vnc_console', self.servers.vnc_console_data,
+             api.nova.VNCConsole, 'novnc'),
+            ('server_spice_console', self.servers.spice_console_data,
+             api.nova.SPICEConsole, 'spice-html5'),
+            ('server_rdp_console', self.servers.rdp_console_data,
+             api.nova.RDPConsole, 'rdp-html5'),
+            ('server_serial_console', self.servers.serial_console_data,
+             api.nova.SerialConsole, 'serial'),
+        ]
+        for api_name, console, wrapper, console_type in consoles:
+            with self.subTest(console=api_name):
+                self.computeclient.reset_mock()
+                self.mock_computeclient.reset_mock()
+                self.computeclient.create_server_remote_console \
+                    .return_value = console
+
+                ret_val = getattr(api.nova, api_name)(self.request,
+                                                      'server-1')
+
+                self.assertIsInstance(ret_val, wrapper)
+                self.assertEqual(console.url, ret_val.url)
+                self.assertEqual(console.type, ret_val.type)
+                self.mock_computeclient.assert_called_once_with(
+                    self.request, None)
+                self.computeclient.create_server_remote_console \
+                    .assert_called_once_with('server-1', type=console_type)
+
+    def test_server_vnc_console_with_another_type(self):
+        self.computeclient.create_server_remote_console.return_value = \
+            self.servers.vnc_console_data
+
+        api.nova.server_vnc_console(self.request, 'server-1', 'xvpvnc')
+
+        self.computeclient.create_server_remote_console \
+            .assert_called_once_with('server-1', type='xvpvnc')
+
+    def test_server_mks_console(self):
+        self.computeclient.create_server_remote_console.return_value = \
+            self.servers.mks_console_data
+
+        ret_val = api.nova.server_mks_console(self.request, 'server-1')
+
+        self.assertIsInstance(ret_val, api.nova.MKSConsole)
+        self.assertEqual(self.servers.mks_console_data.url, ret_val.url)
+        # The compute API only grew the MKS console in microversion 2.8.
+        self.mock_get_microversion.assert_called_once_with(
+            self.request, 'remote_console_mks')
+        self.mock_computeclient.assert_called_once_with(
+            self.request, api_versions.APIVersion('2.53'))
+        self.computeclient.create_server_remote_console \
+            .assert_called_once_with('server-1', type='webmks')

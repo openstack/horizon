@@ -29,6 +29,7 @@ from django.urls import reverse
 from django.utils.http import urlencode
 from novaclient import api_versions
 from openstack.compute.v2 import flavor as sdk_flavor
+from openstack import exceptions as sdk_exceptions
 
 from horizon import exceptions
 from horizon import forms
@@ -3427,6 +3428,56 @@ class ConsoleManagerTests(helpers.ResetImageAPIVersionMixin, helpers.TestCase):
             helpers.IsHttpRequest(), server.id)
         self.mock_server_serial_console.assert_called_once_with(
             helpers.IsHttpRequest(), server.id)
+
+    @staticmethod
+    def _sdk_http_exception(status_code):
+        exc = sdk_exceptions.HttpException('console not available')
+        exc.status_code = status_code
+        return exc
+
+    @helpers.create_mocks({api.nova: ('server_vnc_console',
+                                      'server_spice_console',
+                                      'server_rdp_console')})
+    def test_get_console_auto_ignores_unavailable_consoles(self):
+        server = self.servers.first()
+
+        console_mock = mock.Mock(spec=api.nova.RDPConsole)
+        console_mock.url = '/RDP'
+
+        self.mock_server_vnc_console.side_effect = \
+            self._sdk_http_exception(400)
+        self.mock_server_spice_console.side_effect = \
+            self._sdk_http_exception(501)
+        self.mock_server_rdp_console.return_value = console_mock
+
+        self.setup_consoles()
+
+        with mock.patch.object(console.LOG, 'debug') as mock_debug:
+            url = console.get_console(self.request, 'AUTO', server)[1]
+
+        self.assertEqual('/RDP&title=%s(%s)' % (server.name, server.id), url)
+        mock_debug.assert_not_called()
+
+    @helpers.create_mocks({api.nova: ('server_vnc_console',
+                                      'server_spice_console')})
+    def test_get_console_auto_logs_unexpected_errors(self):
+        server = self.servers.first()
+
+        console_mock = mock.Mock(spec=api.nova.SPICEConsole)
+        console_mock.url = '/SPICE'
+
+        self.mock_server_vnc_console.side_effect = \
+            self._sdk_http_exception(500)
+        self.mock_server_spice_console.return_value = console_mock
+
+        self.setup_consoles()
+
+        with mock.patch.object(console.LOG, 'debug') as mock_debug:
+            url = console.get_console(self.request, 'AUTO', server)[1]
+
+        self.assertEqual('/SPICE&title=%s(%s)' % (server.name, server.id),
+                         url)
+        mock_debug.assert_called_once()
 
     def test_invalid_console_type_raise_value_error(self):
         self.assertRaises(exceptions.NotAvailable,
