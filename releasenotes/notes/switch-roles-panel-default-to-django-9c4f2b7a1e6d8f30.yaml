@@ -1,0 +1,19 @@
+---
+upgrade:
+  - |
+    The default value of ``roles_panel`` in the ``ANGULAR_FEATURES``
+    setting has been changed from ``True`` to ``False``. The Roles panel
+    now uses the Python/Django implementation by default instead of the
+    AngularJS version. The Python implementation supports the same create,
+    edit, delete, and filter operations as the AngularJS version.
+
+    If you need to temporarily revert to the AngularJS version, set
+    ``ANGULAR_FEATURES['roles_panel'] = True`` in your local settings.
+    The AngularJS version will be removed in a future release.
+deprecations:
+  - |
+    The AngularJS version of the Roles panel is now deprecated.
+    Set ``ANGULAR_FEATURES['roles_panel'] = False`` (now the default)
+    to use the Python/Django implementation. The AngularJS implementation
+    will be removed in a future release as part of the broader
+    de-angularization effort.
