@@ -382,6 +382,30 @@ class NetworkPortTests(test.TestCase):
         self.mock_port_update.assert_called_once_with(
             test.IsHttpRequest(), pre_port.id, **params)
 
+    @test.create_mocks({api.neutron: ('port_get',
+                                      'port_update')})
+    def test_port_add_allowed_address_pair_without_mac(self):
+        pre_port = self.ports.first()
+        post_port = copy.deepcopy(pre_port)
+        pair = {'ip_address': '179.0.0.201'}
+        post_port['allowed_address_pairs'].append(
+            api.neutron.PortAllowedAddressPair(pair))
+
+        self.mock_port_get.return_value = pre_port
+        self.mock_port_update.return_value = {'port': post_port}
+
+        url = reverse('horizon:project:networks:ports:addallowedaddresspairs',
+                      args=[pre_port.id])
+        res = self.client.post(url, {'ip': pair['ip_address'], 'mac': ''})
+
+        self.assertNoFormErrors(res)
+        detail_url = reverse(DETAIL_URL, args=[pre_port.id])
+        self.assertRedirectsNoFollow(res, detail_url)
+        self.mock_port_update.assert_called_once_with(
+            test.IsHttpRequest(), pre_port.id,
+            allowed_address_pairs=[p.to_dict() for p in
+                                   post_port['allowed_address_pairs']])
+
     def test_port_add_allowed_address_pair_incorrect_mac(self):
         pre_port = self.ports.first()
         pair = {'ip_address': '179.0.0.201',
@@ -501,6 +525,33 @@ class NetworkPortTests(test.TestCase):
             test.IsHttpRequest(), pre_port.id, **params)
         self._check_is_extension_supported({'mac-learning': 1,
                                             'allowed-address-pairs': 2})
+
+    @test.create_mocks({api.neutron: ('port_get',
+                                      'is_extension_supported',
+                                      'port_update')})
+    def test_port_remove_allowed_address_pair_without_mac(self):
+        pre_port = copy.deepcopy(self.ports.first())
+        pair = api.neutron.PortAllowedAddressPair(
+            {'ip_address': '179.0.0.201'})
+        pre_port['allowed_address_pairs'].append(pair)
+        post_port = copy.deepcopy(pre_port)
+        post_port['allowed_address_pairs'].pop()
+        self.mock_port_get.side_effect = [pre_port, post_port]
+        self.mock_port_update.return_value = {'port': post_port}
+        self._stub_is_extension_supported({'mac-learning': False,
+                                           'allowed-address-pairs': True})
+
+        url = reverse(DETAIL_URL, args=[pre_port.id])
+        res = self.client.post(url, {
+            'action': 'allowed_address_pairs__delete__%s' % pair.id,
+        })
+
+        self.assertNoFormErrors(res)
+        self.assertRedirectsNoFollow(res, url)
+        self.mock_port_update.assert_called_once_with(
+            test.IsHttpRequest(), pre_port.id,
+            allowed_address_pairs=[p.to_dict() for p in
+                                   post_port['allowed_address_pairs']])
 
     def test_port_create_get(self):
         self._test_port_create_get()
