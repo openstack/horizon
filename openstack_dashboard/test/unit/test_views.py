@@ -10,6 +10,8 @@
 # License for the specific language governing permissions and limitations
 # under the License.
 
+from unittest import mock
+
 from openstack_dashboard.test import helpers as test
 from openstack_dashboard import views
 
@@ -48,3 +50,13 @@ class DashboardViewsTest(test.TestCase):
         self.assertEqual(200, resp.status_code)
         resp = self.client.get("/ngdetails/OS::Glance::Image/xxxxx-xxx")
         self.assertEqual(200, resp.status_code)
+
+    def test_get_user_home_with_project(self):
+        user = mock.Mock()
+        user.token.project = {'id': 'project_id'}
+        self.assertEqual('/project/', views.get_user_home(user))
+
+    def test_get_user_home_without_project(self):
+        user = mock.Mock()
+        user.token.project = {}
+        self.assertEqual('/identity/', views.get_user_home(user))

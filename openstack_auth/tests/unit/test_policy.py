@@ -11,19 +11,81 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import datetime
 import json
 import os
 import shutil
 import tempfile
 from unittest import mock
 from unittest import skip
+import uuid
 
 from django import http
 from django import test
+from keystoneauth1.access import access
 
 from openstack_auth import policy
 from openstack_auth import user
 from openstack_auth import utils
+
+
+# The 'target.'-prefixed keys keystone's SRBAC rules read, e.g. the
+# domain_id:%(target.domain_id)s clause of identity:list_users. Only a
+# domain scoped token carries a domain_id to match them against.
+_DOMAIN_TARGET_KEYS = (
+    'target.domain_id',
+    'target.domain.id',
+    'target.project.domain_id',
+    'target.user.domain_id',
+    'target.group.domain_id',
+)
+
+
+def _domain_scoped_access_info(domain_id, role_name):
+    """Build the access info of a token scoped to a domain.
+
+    Mirrors what keystone issues for a domain scoped login: the token
+    carries a domain scope and no project scope, and lists the roles the
+    user holds on that domain.
+    """
+    token = {
+        'methods': ['password'],
+        'expires_at': (datetime.datetime.now(datetime.timezone.utc) +
+                       datetime.timedelta(hours=1)).isoformat(),
+        'domain': {'id': domain_id, 'name': 'domain'},
+        'user': {
+            'id': uuid.uuid4().hex,
+            'name': 'domain_manager',
+            'password_expires_at': None,
+            'domain': {'id': domain_id, 'name': 'domain'},
+        },
+        'roles': [{'id': uuid.uuid4().hex, 'name': role_name}],
+        'catalog': [{
+            'type': 'identity',
+            'id': uuid.uuid4().hex,
+            'endpoints': [{
+                'id': uuid.uuid4().hex,
+                'interface': 'public',
+                'region': 'RegionOne',
+                'url': 'http://keystone.example.com/identity/v3',
+            }],
+        }],
+    }
+    return access.create(resp=mock.Mock(headers={}), body={'token': token})
+
+
+def _checked_target(request):
+    """Run a policy check and return the target dict it evaluated."""
+    captured = {}
+
+    def record(enforcer_scope, action, target, credentials):
+        captured.update(target)
+        return True
+
+    with mock.patch.object(policy, '_check_credentials',
+                           autospec=True, side_effect=record):
+        policy.check((("identity", "identity:list_users"),), request=request)
+    return captured
 
 
 class PolicyLoaderTestCase(test.TestCase):
@@ -155,6 +217,196 @@ class PolicyTestCheckCredentials(PolicyTestCase):
         is_valid = policy._check_credentials(scope, 'action', target,
                                              credentials)
         self.assertFalse(is_valid)
+
+
+class _PolicyScopedSessionTest(PolicyTestCase):
+    """Shared setup for sessions with and without a domain scoped token.
+
+    The request user is scoped to a project and holds ``_roles`` there;
+    ``_domain_role`` is the role assigned on the domain, which only the
+    domain scoped token in the session carries. That is the domain manager
+    persona: its reader and manager roles live on the domain, not on the
+    project.
+    """
+
+    _roles = [{'id': '1', 'name': 'member'}]
+    _domain_role = 'admin'
+
+    def setUp(self):
+        # Never inherit the enforcer another test case left behind: the
+        # checks below must run against this module's policy files.
+        policy.reset()
+        self.domain_id = uuid.uuid4().hex
+        mock_user = user.User(id=1, roles=self._roles,
+                              project_id='project_id',
+                              project_name='project',
+                              user_domain_id=self.domain_id)
+        patcher = mock.patch('openstack_auth.utils.get_user',
+                             return_value=mock_user)
+        self.MockClass = patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(policy.reset)
+        self.request = http.HttpRequest()
+        self.request.session = {}
+
+    def _use_domain_token(self, role_name=None):
+        self.request.session['domain_token'] = _domain_scoped_access_info(
+            self.domain_id, role_name or self._domain_role)
+
+    def _use_token_scope(self, project_id):
+        self.MockClass.return_value.token = mock.Mock(
+            domain={'id': self.domain_id},
+            project={'id': project_id})
+
+    def _check_admin_required(self):
+        # _KEYSTONE_USE_DOMAIN_SCOPE is computed from the two Keystone
+        # settings when the module is imported, so patch it directly.
+        with mock.patch.object(policy, '_KEYSTONE_USE_DOMAIN_SCOPE', True):
+            return policy.check((("identity", "admin_required"),),
+                                request=self.request)
+
+
+class PolicyTestDomainScopedSession(_PolicyScopedSessionTest):
+    """A session holding a domain scoped token.
+
+    The domain scoped token satisfies roles the project scoped token does
+    not, so a rule must be accepted on the strength of the domain token
+    alone instead of being checked against both scopes.
+    """
+
+    def test_check_accepts_domain_scoped_token(self):
+        self._use_domain_token()
+        self.assertTrue(self._check_admin_required())
+
+    def test_check_can_ignore_the_domain_scoped_token(self):
+        """allow_domain_scope=False answers for the project token alone.
+
+        admin_required is role:admin, which this session satisfies only
+        through its domain token. A caller that must tell a cloud admin
+        apart from a domain admin, such as domain_list() choosing which
+        token to send, asks for the project scoped answer.
+        """
+        self._use_domain_token()
+        self.assertTrue(self._check_admin_required())
+        with mock.patch.object(policy, '_KEYSTONE_USE_DOMAIN_SCOPE', True):
+            self.assertFalse(policy.check(
+                (("identity", "admin_required"),), request=self.request,
+                allow_domain_scope=False))
+
+    def test_project_credentials_do_not_satisfy_the_rule(self):
+        """Pin the premise: only the domain token meets this rule."""
+        enforcer = policy._get_enforcer()['identity']
+        credentials = policy._user_to_credentials(utils.get_user())
+        self.assertFalse(policy._check_credentials(
+            enforcer, 'admin_required', {}, credentials))
+
+    def test_domain_target_keys_populated(self):
+        self._use_domain_token()
+        target = _checked_target(self.request)
+        self.assertTrue(target, 'the identity policy check was not run')
+        for key in _DOMAIN_TARGET_KEYS:
+            self.assertEqual(self.domain_id, target.get(key), key)
+        # The project ownership keys are not affected by the domain scope.
+        self.assertEqual('project_id', target.get('project_id'))
+
+    def test_domain_token_used_without_prefer_domain_token(self):
+        """A domain-only session authorizes with its domain token.
+
+        OPENSTACK_KEYSTONE_PREFER_DOMAIN_TOKEN defaults to False, but this
+        session cannot have a project scoped token: its roles are assigned
+        on the domain only. The domain credentials must still be used.
+        """
+        self._use_domain_token(role_name='manager')
+        self._use_token_scope(None)
+        seen = []
+
+        def record(enforcer_scope, action, target, credentials):
+            seen.append(credentials)
+            return bool(credentials.get('domain_id'))
+
+        with mock.patch.object(policy, '_KEYSTONE_USE_DOMAIN_SCOPE', False), \
+                mock.patch.object(policy, '_check_credentials',
+                                  autospec=True, side_effect=record):
+            self.assertTrue(policy.check(
+                (("identity", "identity:list_users"),), request=self.request))
+        self.assertEqual(self.domain_id, seen[0].get('domain_id'))
+
+    def test_domain_credentials_without_service_catalog(self):
+        """A domain token without a catalog still yields credentials.
+
+        A domain scoped token is not guaranteed to carry a service catalog.
+        Converting it into a user object needs one only to choose a region,
+        so the policy attributes must be read from the token itself.
+        """
+
+        class _Token(object):
+            domain_id = self.domain_id
+            user_id = 'user-id'
+            username = 'domain-manager'
+            roles = [{'name': 'manager'}, {'name': 'reader'}]
+
+        class _User(object):
+            pass
+
+        self.request.session['domain_token'] = _Token()
+        credentials = policy._domain_to_credentials(
+            self.request, _User())
+        self.assertEqual(self.domain_id, credentials['domain_id'])
+        self.assertEqual(['manager', 'reader'], credentials['roles'])
+        self.assertEqual({'id': self.domain_id},
+                         credentials['token']['domain'])
+
+
+class PolicyTestProjectScopedSession(_PolicyScopedSessionTest):
+    """The same session without a domain scoped token."""
+
+    def test_domain_target_keys_not_populated(self):
+        """The prefixed keys appear only with a domain scoped token.
+
+        A project member implies reader, so populating them here would let
+        it satisfy identity:list_users' domain clause and be routed into
+        the admin client path, losing its self service users view.
+        """
+        target = _checked_target(self.request)
+        self.assertTrue(target, 'the identity policy check was not run')
+        for key in _DOMAIN_TARGET_KEYS:
+            self.assertNotIn(key, target)
+
+    def test_project_target_keys_populated(self):
+        target = _checked_target(self.request)
+        self.assertTrue(target, 'the identity policy check was not run')
+        self.assertEqual('project_id', target.get('project_id'))
+        self.assertEqual('project_id', target.get('tenant_id'))
+
+    def test_domain_credentials_ignored_for_project_token(self):
+        """A project scoped session keeps project scoped authorization."""
+        self._use_domain_token(role_name='admin')
+        self._use_token_scope('project_id')
+        seen = []
+
+        def record(enforcer_scope, action, target, credentials):
+            seen.append(credentials)
+            return True
+
+        with mock.patch.object(policy, '_KEYSTONE_USE_DOMAIN_SCOPE', False), \
+                mock.patch.object(policy, '_check_credentials',
+                                  autospec=True, side_effect=record):
+            self.assertTrue(policy.check(
+                (("identity", "identity:list_users"),), request=self.request))
+        self.assertTrue(seen)
+        self.assertTrue(all(c.get('domain_id') is None for c in seen))
+
+
+class PolicyTestDomainScopedFallback(_PolicyScopedSessionTest):
+    """A domain token that does not satisfy the rule falls back."""
+
+    _roles = [{'id': '1', 'name': 'admin'}]
+    _domain_role = 'member'
+
+    def test_check_falls_back_to_project_credentials(self):
+        """The project scoped credentials remain the fallback."""
+        self._use_domain_token()
+        self.assertTrue(self._check_admin_required())
 
 
 @test.override_settings(POLICY_FILES={'identity': 'keystone_policy.json'})

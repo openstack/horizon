@@ -69,6 +69,12 @@ class UsersTab(tabs.TableTab):
     slug = "users"
     template_name = "horizon/common/_detail_table.html"
     preload = False
+    # The tab cannot be filled without listing the domain's users and every
+    # role, so gate it on both. Without this a user that may read the
+    # project, but not its members, is offered a tab that only answers
+    # Unauthorized.
+    policy_rules = (("identity", "identity:list_users"),
+                    ("identity", "identity:list_roles"))
 
     def _update_user_roles_names_from_roles_id(self, user, users_roles,
                                                roles_list):
@@ -200,6 +206,10 @@ class GroupsTab(tabs.TableTab):
     slug = "groups"
     template_name = "horizon/common/_detail_table.html"
     preload = False
+    # Same reasoning as UsersTab, with the domain's groups in place of its
+    # users.
+    policy_rules = (("identity", "identity:list_groups"),
+                    ("identity", "identity:list_roles"))
 
     def get_groupstable_data(self):
         groups_in_project = []

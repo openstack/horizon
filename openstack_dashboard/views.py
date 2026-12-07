@@ -35,7 +35,19 @@ MESSAGES_PATH = settings.MESSAGES_PATH
 
 
 def get_user_home(user):
+    """Return the dashboard the user should land on after logging in.
+
+    A domain scoped token carries no project, and the default project
+    dashboard is not accessible without one. Point a user without a
+    project at the identity dashboard instead, which hosts the domain
+    scoped panels.
+    """
     dashboard = horizon.get_default_dashboard()
+    if user.token.project.get('id') is None:
+        try:
+            dashboard = horizon.get_dashboard('identity')
+        except horizon.base.NotRegistered:
+            pass
     return dashboard.get_absolute_url()
 
 

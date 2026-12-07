@@ -17,6 +17,18 @@ from openstack_auth import policy as policy_backend
 from openstack_dashboard import policy
 from openstack_dashboard.test import helpers as test
 
+_RECORDED = []
+
+
+def _recording_check(actions, request, target=None, **kwargs):
+    _RECORDED.append(kwargs)
+    return True
+
+
+def _legacy_check(actions, request, target=None):
+    """A POLICY_CHECK_FUNCTION written before allow_domain_scope existed."""
+    return True
+
 
 class PolicyTestCase(test.TestCase):
     @override_settings(POLICY_CHECK_FUNCTION='openstack_auth.policy.check')
@@ -29,6 +41,30 @@ class PolicyTestCase(test.TestCase):
     def test_policy_check_not_set(self):
         value = policy.check((("identity", "admin_required"),),
                              request=self.request)
+        self.assertTrue(value)
+
+    @override_settings(POLICY_CHECK_FUNCTION=_recording_check)
+    def test_allow_domain_scope_is_forwarded(self):
+        del _RECORDED[:]
+        policy.check((("identity", "admin_required"),), request=self.request,
+                     allow_domain_scope=False)
+        self.assertEqual([{'allow_domain_scope': False}], _RECORDED)
+
+    @override_settings(POLICY_CHECK_FUNCTION=_recording_check)
+    def test_allow_domain_scope_not_forwarded_by_default(self):
+        del _RECORDED[:]
+        policy.check((("identity", "admin_required"),), request=self.request)
+        self.assertEqual([{}], _RECORDED)
+
+    @override_settings(POLICY_CHECK_FUNCTION=_legacy_check)
+    def test_legacy_check_function_keeps_its_signature(self):
+        """A custom check function need not take the keyword.
+
+        It knows nothing of the domain scoped token, so its answer is
+        already the project scoped one allow_domain_scope=False asks for.
+        """
+        value = policy.check((("identity", "admin_required"),),
+                             request=self.request, allow_domain_scope=False)
         self.assertTrue(value)
 
 

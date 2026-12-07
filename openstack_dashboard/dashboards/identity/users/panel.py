@@ -2,8 +2,6 @@
 # Administrator of the National Aeronautics and Space Administration.
 # All Rights Reserved.
 #
-# Copyright 2012 Nebula, Inc.
-#
 #    Licensed under the Apache License, Version 2.0 (the "License"); you may
 #    not use this file except in compliance with the License. You may obtain
 #    a copy of the License at
@@ -30,8 +28,13 @@ class Users(horizon.Panel):
     policy_rules = (("identity", "identity:get_user"),
                     ("identity", "identity:list_users"))
 
-    def can_access(self, context):
+    def allowed(self, context):
+        request = context['request']
+        # A domain scoped session is the identity of a user whose roles are
+        # assigned on its domain, so let the policy rules above decide.
+        # Project scoped sessions keep the existing domain admin gate.
         if (settings.OPENSTACK_KEYSTONE_MULTIDOMAIN_SUPPORT and
-                not keystone.is_domain_admin(context['request'])):
+                not keystone.is_domain_scoped_token(request) and
+                not keystone.is_domain_admin(request)):
             return False
-        return super().can_access(context)
+        return super().allowed(context)

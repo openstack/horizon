@@ -59,9 +59,18 @@ class IndexView(tables.DataTableView):
             try:
                 roles = api.keystone.role_list(self.request,
                                                filters=filters)
-            except Exception:
-                exceptions.handle(self.request,
-                                  _('Unable to retrieve roles list.'))
+            except Exception as exc:
+                # A deployment policy that denies role listing to a domain
+                # manager is a policy decision, not a panel failure. Show the
+                # same info message as the UI policy branch instead of an
+                # error page or a redirect.
+                if getattr(exc, 'http_status', None) == 403:
+                    msg = _("Insufficient privilege level to view role "
+                            "information.")
+                    messages.info(self.request, msg)
+                else:
+                    exceptions.handle(self.request,
+                                      _('Unable to retrieve roles list.'))
         else:
             msg = _("Insufficient privilege level to view role information.")
             messages.info(self.request, msg)

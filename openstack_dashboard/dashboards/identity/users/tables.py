@@ -29,13 +29,18 @@ class CreateUserLink(tables.LinkAction):
     url = "horizon:identity:users:create"
     classes = ("ajax-modal",)
     icon = "plus"
-    policy_rules = (('identity', 'identity:create_grant'),
-                    ("identity", "identity:create_user"),
-                    ("identity", "identity:list_roles"),
-                    ("identity", "identity:list_projects"),)
 
     def allowed(self, request, user):
-        return api.keystone.keystone_can_edit_user()
+        if not api.keystone.keystone_can_edit_user():
+            return False
+        # Gate on identity:create_user alone. The create_grant, list_roles
+        # and list_projects rules this used to check as well are evaluated
+        # without a domain target, so they hid the action from a domain
+        # manager that keystone would have let through, and no role is
+        # chosen when the link is rendered anyway. create_user reads the
+        # token domain, which the domain scoped credentials carry, so a
+        # domain manager passes and a domain reader does not.
+        return policy.check((("identity", "identity:create_user"),), request)
 
 
 class EditUserLink(policy.PolicyTargetMixin, tables.LinkAction):

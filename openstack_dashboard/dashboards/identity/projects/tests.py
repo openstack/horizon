@@ -110,6 +110,22 @@ class TenantsViewTests(test.BaseAdminViewTests):
         self.assertCountEqual(projects, [])
 
 
+def _deny_identity_lists(actions, request, target=None, **kwargs):
+    """A project reader: it may read the project, not list the identity."""
+    denied = {('identity', 'identity:list_users'),
+              ('identity', 'identity:list_roles'),
+              ('identity', 'identity:list_groups')}
+    return all(rule not in denied for rule in actions)
+
+
+def _deny_create_project(actions, request, target=None, **kwargs):
+    return ('identity', 'identity:create_project') not in actions
+
+
+def _deny_update_project(actions, request, target=None, **kwargs):
+    return ('identity', 'identity:update_project') not in actions
+
+
 class ProjectsViewNonAdminTests(test.TestCase):
 
     @override_settings(POLICY_CHECK_FUNCTION='openstack_auth.policy.check')
@@ -132,6 +148,77 @@ class ProjectsViewNonAdminTests(test.TestCase):
                                                       filters=filters,
                                                       admin=False)
         self.mock_domain_lookup.assert_called_once_with(test.IsHttpRequest())
+
+    @override_settings(POLICY_CHECK_FUNCTION='openstack_auth.policy.check')
+    @test.create_mocks({api.keystone: ('tenant_get', 'domain_get'),
+                        quotas: ('enabled_quotas',)})
+    def test_detail_view(self):
+        """A reader opens the detail page of a project it has a role on.
+
+        The project name is a link exactly when identity:get_project
+        passes, and Keystone lets a user read a project it has a role on.
+        Fetching it through the admin client rejected the reader locally,
+        with an Unauthorized page and no request to Keystone at all.
+        """
+        project = self.tenants.first()
+        domain = self.domains.first()
+        self.mock_tenant_get.return_value = project
+        self.mock_domain_get.return_value = domain
+        self.mock_enabled_quotas.return_value = ('instances',)
+
+        res = self.client.get(
+            reverse('horizon:identity:projects:detail', args=[project.id]))
+
+        self.assertEqual(200, res.status_code)
+        self.assertEqual(project.id, res.context['project'].id)
+        self.mock_tenant_get.assert_called_once_with(test.IsHttpRequest(),
+                                                     project.id,
+                                                     admin=False)
+
+    @override_settings(POLICY_CHECK_FUNCTION=_deny_identity_lists)
+    @test.create_mocks({api.keystone: ('tenant_get', 'domain_get'),
+                        quotas: ('enabled_quotas',)})
+    def test_detail_view_hides_member_tabs(self):
+        """Only offer the member tabs to a user that can fill them.
+
+        Both need every role listed, and the Users tab needs the domain's
+        users, which a project reader may not have. The tabs used to be
+        offered anyway and answered Unauthorized when clicked.
+        """
+        project = self.tenants.first()
+        self.mock_tenant_get.return_value = project
+        self.mock_domain_get.return_value = self.domains.first()
+        self.mock_enabled_quotas.return_value = ('instances',)
+        url = reverse('horizon:identity:projects:detail', args=[project.id])
+
+        res = self.client.get(url)
+
+        self.assertEqual(200, res.status_code)
+        slugs = [tab.slug for tab in res.context['tab_group'].get_tabs()]
+        self.assertEqual(['overview'], slugs)
+
+        # Asking for a hidden tab by hand falls back to the overview
+        # instead of raising Unauthorized.
+        res = self.client.get(url + '?tab=project_details__users')
+        self.assertEqual(200, res.status_code)
+
+    @override_settings(POLICY_CHECK_FUNCTION=_deny_create_project)
+    def test_create_url_refused_without_the_rule(self):
+        """The URL is gated like the action it belongs to.
+
+        Entered by hand, the workflow used to build its member step,
+        which lists every role, and report the default role missing when
+        the listing was refused.
+        """
+        res = self.client.get(reverse('horizon:identity:projects:create'))
+        self.assertEqual(403, res.status_code)
+
+    @override_settings(POLICY_CHECK_FUNCTION=_deny_update_project)
+    def test_update_url_refused_without_the_rule(self):
+        res = self.client.get(
+            reverse('horizon:identity:projects:update',
+                    args=[self.tenants.first().id]))
+        self.assertEqual(403, res.status_code)
 
 
 class CreateProjectWorkflowTests(test.BaseAdminViewTests):
@@ -1259,7 +1346,8 @@ class DetailProjectViewTests(test.BaseAdminViewTests):
         self.assertEqual(res.context['project'].id, project.id)
 
         self.mock_tenant_get.assert_called_once_with(test.IsHttpRequest(),
-                                                     self.tenant.id)
+                                                     self.tenant.id,
+                                                     admin=False)
         self.mock_domain_get.assert_called_once_with(test.IsHttpRequest(),
                                                      domain.id)
         self.mock_enabled_quotas.assert_called_once_with(test.IsHttpRequest())
@@ -1275,7 +1363,8 @@ class DetailProjectViewTests(test.BaseAdminViewTests):
         self.assertRedirectsNoFollow(res, INDEX_URL)
 
         self.mock_tenant_get.assert_called_once_with(test.IsHttpRequest(),
-                                                     self.tenant.id)
+                                                     self.tenant.id,
+                                                     admin=False)
 
     @test.create_mocks({api.keystone: ('tenant_get', 'domain_get'),
                         quotas: ('enabled_quotas',)})
@@ -1307,7 +1396,8 @@ class DetailProjectViewTests(test.BaseAdminViewTests):
         self.assertEqual(res.context['project'].id, project.id)
 
         self.mock_tenant_get.assert_called_once_with(test.IsHttpRequest(),
-                                                     self.tenant.id)
+                                                     self.tenant.id,
+                                                     admin=False)
         self.mock_domain_get.assert_called_once_with(test.IsHttpRequest(),
                                                      domain.id)
         self.mock_enabled_quotas.assert_called_once_with(test.IsHttpRequest())
@@ -1409,7 +1499,8 @@ class DetailProjectViewTests(test.BaseAdminViewTests):
                                   user.roles_from_groups)
 
         self.mock_tenant_get.assert_called_once_with(test.IsHttpRequest(),
-                                                     self.tenant.id)
+                                                     self.tenant.id,
+                                                     admin=False)
         self.mock_domain_get.assert_called_once_with(test.IsHttpRequest(),
                                                      domain.id)
         self.mock_enabled_quotas.assert_called_once_with(test.IsHttpRequest())
@@ -1455,7 +1546,8 @@ class DetailProjectViewTests(test.BaseAdminViewTests):
         self.assertMessageCount(res, error=1)
 
         self.mock_tenant_get.assert_called_once_with(test.IsHttpRequest(),
-                                                     self.tenant.id)
+                                                     self.tenant.id,
+                                                     admin=False)
         self.mock_domain_get.assert_called_once_with(test.IsHttpRequest(),
                                                      domain.id)
         self.mock_enabled_quotas.assert_called_once_with(test.IsHttpRequest())
@@ -1512,7 +1604,8 @@ class DetailProjectViewTests(test.BaseAdminViewTests):
             self.assertEqual(groups_expected[group.id], group.roles)
 
         self.mock_tenant_get.assert_called_once_with(test.IsHttpRequest(),
-                                                     self.tenant.id)
+                                                     self.tenant.id,
+                                                     admin=False)
         calls = [mock.call(test.IsHttpRequest(), "1"),
                  mock.call(test.IsHttpRequest(), "1"), ]
         self.mock_domain_get.assert_has_calls(calls)
@@ -1554,7 +1647,8 @@ class DetailProjectViewTests(test.BaseAdminViewTests):
         self.assertMessageCount(res, error=1)
 
         self.mock_tenant_get.assert_called_once_with(test.IsHttpRequest(),
-                                                     self.tenant.id)
+                                                     self.tenant.id,
+                                                     admin=False)
         calls = [mock.call(test.IsHttpRequest(), "1"),
                  mock.call(test.IsHttpRequest(), "1"), ]
         self.mock_domain_get.assert_has_calls(calls)
@@ -1618,3 +1712,112 @@ class SeleniumTests(test.SeleniumAdminTestCase, test.TestCase):
             self.mock_role_list, 2, mock.call(test.IsHttpRequest()))
         self.mock_group_list.assert_called_once_with(
             test.IsHttpRequest(), domain=self.domain.id)
+
+
+def _create_project_allowed(actions, request, target=None, **kwargs):
+    """Allow identity:create_project only, as keystone does for a manager."""
+    return all(rule == ('identity', 'identity:create_project')
+               for rule in actions)
+
+
+class CreateProjectActionDomainScopeTests(test.TestCase):
+    """Create Project follows identity:create_project for a domain token.
+
+    The rule reads the token's domain, which the domain scoped
+    credentials carry, so a domain manager is offered the action and a
+    domain reader is not. is_domain_admin() would hide it from the
+    manager, so only a project scoped session goes through it.
+    """
+
+    def _scope(self, project_id):
+        self.request.user.token.domain = {'id': 'domain-id'}
+        self.request.user.token.project = {'id': project_id}
+
+    @override_settings(OPENSTACK_KEYSTONE_MULTIDOMAIN_SUPPORT=True,
+                       POLICY_CHECK_FUNCTION=_create_project_allowed)
+    def test_create_allowed_for_domain_scoped_manager(self):
+        from openstack_dashboard.dashboards.identity.projects import tables
+        self._scope(None)
+        # _allowed() is the policy-aware check the projects table runs.
+        self.assertTrue(tables.CreateProject()._allowed(self.request, None))
+
+    @override_settings(OPENSTACK_KEYSTONE_MULTIDOMAIN_SUPPORT=True,
+                       POLICY_CHECK_FUNCTION=lambda *a, **k: False)
+    def test_create_hidden_from_domain_scoped_reader(self):
+        """A reader cannot create, so it must not be offered the action.
+
+        Offering it opened the create workflow, which then failed on
+        identity:list_roles and redirected with no message (bug #2173741
+        comment on patch set 12).
+        """
+        from openstack_dashboard.dashboards.identity.projects import tables
+        self._scope(None)
+        self.assertFalse(tables.CreateProject()._allowed(self.request, None))
+
+    @override_settings(OPENSTACK_KEYSTONE_MULTIDOMAIN_SUPPORT=True,
+                       POLICY_CHECK_FUNCTION=lambda *a, **k: False)
+    def test_update_hidden_from_domain_scoped_reader(self):
+        from openstack_dashboard.dashboards.identity.projects import tables
+        self._scope(None)
+        self.assertFalse(tables.UpdateProject()._allowed(
+            self.request, self.tenants.first()))
+
+    @override_settings(OPENSTACK_KEYSTONE_MULTIDOMAIN_SUPPORT=True,
+                       POLICY_CHECK_FUNCTION=lambda *a, **k: False)
+    def test_create_hidden_for_project_scoped_non_admin(self):
+        from openstack_dashboard.dashboards.identity.projects import tables
+        self._scope('project-id')
+        self.assertFalse(tables.CreateProject()._allowed(self.request, None))
+
+
+class DomainScopedProjectsViewTests(test.BaseAdminViewTests):
+    """A domain scoped session lists the projects of its own domain."""
+
+    def setUp(self):
+        super().setUp()
+        self.token.project['id'] = None
+        self.token.domain['id'] = self.domain.id
+        self.setSessionValues(domain_context=self.domain.id,
+                              domain_context_name=self.domain.name)
+
+    @override_settings(POLICY_CHECK_FUNCTION=lambda *a, **k: False)
+    @test.create_mocks({api.keystone: ('tenant_list',
+                                       'domain_lookup'),
+                        quotas: ('enabled_quotas',)})
+    def test_index_lists_domain_projects(self):
+        tenants = self.tenants.list()
+        self.mock_tenant_list.return_value = (tenants, False)
+        self.mock_domain_lookup.return_value = {
+            self.domain.id: self.domain.name}
+        self.mock_enabled_quotas.return_value = ('instances',)
+
+        res = self.client.get(INDEX_URL)
+
+        self.assertTemplateUsed(res, 'identity/projects/index.html')
+        self.assertCountEqual(res.context['table'].data, tenants)
+        self.mock_tenant_list.assert_called_once_with(
+            test.IsHttpRequest(), domain=self.domain.id, paginate=True,
+            marker=None, filters={})
+
+    @override_settings(POLICY_CHECK_FUNCTION=lambda *a, **k: False)
+    @test.create_mocks({api.keystone: ('tenant_list',
+                                       'domain_lookup'),
+                        quotas: ('enabled_quotas',)})
+    def test_index_falls_back_to_user_projects_when_keystone_denies_list(
+            self):
+        forbidden = Exception('forbidden')
+        forbidden.http_status = 403
+        self.mock_tenant_list.side_effect = [forbidden, ([], False)]
+        self.mock_domain_lookup.return_value = {
+            self.domain.id: self.domain.name}
+        self.mock_enabled_quotas.return_value = ('instances',)
+
+        res = self.client.get(INDEX_URL)
+
+        self.assertTemplateUsed(res, 'identity/projects/index.html')
+        self.mock_tenant_list.assert_has_calls([
+            mock.call(test.IsHttpRequest(), domain=self.domain.id,
+                      paginate=True, marker=None, filters={}),
+            mock.call(test.IsHttpRequest(), user=self.user.id, paginate=True,
+                      marker=None, filters={}, admin=False),
+        ])
