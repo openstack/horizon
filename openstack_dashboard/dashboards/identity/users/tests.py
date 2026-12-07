@@ -1517,3 +1517,21 @@ class SeleniumTests(test.SeleniumAdminTestCase):
             return True
         except Exception:
             return False
+
+
+def _deny_create_user(actions, request, target=None, **kwargs):
+    return ('identity', 'identity:create_user') not in actions
+
+
+class CreateUserURLPolicyTests(test.TestCase):
+    """The create URL is refused when its policy rule is.
+
+    Reaching it by hand built the form, which lists every role to offer a
+    primary one, so the session was shown the role listing error instead
+    of being told it cannot create a user.
+    """
+
+    @override_settings(POLICY_CHECK_FUNCTION=_deny_create_user)
+    def test_create_url_refused_without_the_rule(self):
+        res = self.client.get(USER_CREATE_URL)
+        self.assertEqual(403, res.status_code)

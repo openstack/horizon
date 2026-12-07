@@ -80,6 +80,15 @@ class CreateView(forms.ModalFormView):
     submit_url = reverse_lazy(constants.GROUPS_CREATE_URL)
     success_url = reverse_lazy(constants.GROUPS_INDEX_URL)
     page_title = _("Create Group")
+    policy_rules = (("identity", "identity:create_group"),)
+
+    def dispatch(self, request, *args, **kwargs):
+        # Gate the URL on the rule the Create Group link is gated on.
+        # Without it the form opened and could be submitted, and only
+        # keystone refused the create.
+        if not policy.check(self.policy_rules, request):
+            raise exceptions.NotAuthorized
+        return super().dispatch(request, *args, **kwargs)
 
 
 class UpdateView(forms.ModalFormView):

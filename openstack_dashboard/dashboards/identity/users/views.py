@@ -180,11 +180,18 @@ class CreateView(forms.ModalFormView):
     submit_url = reverse_lazy("horizon:identity:users:create")
     success_url = reverse_lazy('horizon:identity:users:index')
     page_title = _("Create User")
+    policy_rules = (("identity", "identity:create_user"),)
 
     @method_decorator(sensitive_post_parameters('password',
                                                 'confirm_password'))
-    def dispatch(self, *args, **kwargs):
-        return super().dispatch(*args, **kwargs)
+    def dispatch(self, request, *args, **kwargs):
+        # Gate the URL on the rule the Create User link is gated on. The
+        # form lists every role to offer a primary one, so a session that
+        # may not do that was shown the role listing error instead of
+        # being told it cannot create a user.
+        if not policy.check(self.policy_rules, request):
+            raise exceptions.NotAuthorized
+        return super().dispatch(request, *args, **kwargs)
 
     def get_form_kwargs(self):
         kwargs = super().get_form_kwargs()

@@ -14,6 +14,7 @@
 
 from unittest import mock
 
+from django.test.utils import override_settings
 from django.urls import reverse
 
 from horizon.workflows import views
@@ -557,3 +558,25 @@ class UpdateDomainWorkflowTests(test.BaseAdminViewTests):
             name=domain.name,
             description=test_description,
             enabled=domain.enabled)
+
+
+def _deny_create_domain(actions, request, target=None, **kwargs):
+    return ('identity', 'identity:create_domain') not in actions
+
+
+class CreateDomainURLPolicyTests(test.TestCase):
+    """The create URL is refused when its policy rule is.
+
+    Reaching it by hand opened the Create Domain form and let it be
+    submitted, and only keystone refused the create.
+    """
+
+    @override_settings(POLICY_CHECK_FUNCTION=_deny_create_domain)
+    def test_create_url_refused_without_the_rule(self):
+        res = self.client.get(DOMAIN_CREATE_URL)
+        self.assertEqual(403, res.status_code)
+
+    @override_settings(POLICY_CHECK_FUNCTION=lambda *a, **k: True)
+    def test_create_url_allowed_with_the_rule(self):
+        res = self.client.get(DOMAIN_CREATE_URL)
+        self.assertEqual(200, res.status_code)
