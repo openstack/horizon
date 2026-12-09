@@ -1,0 +1,9 @@
+---
+fixes:
+  - |
+    The Create User, Create Domain, Create Group and Create Role URLs under
+    the Identity dashboard are now gated on the same policy rules as the
+    buttons that link to them. Entered by hand they used to open the form
+    for a user who could not submit it, and report the resulting Keystone
+    refusal as an unrelated failure to list roles. Such a request is now
+    refused outright.

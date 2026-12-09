@@ -14,6 +14,7 @@
 
 from unittest import mock
 
+from django.test.utils import override_settings
 from django.urls import reverse
 
 from openstack_dashboard import api
@@ -129,3 +130,21 @@ class RolesViewTests(test.BaseAdminViewTests):
         self.assertTemplateUsed(res, INDEX_TEMPLATE)
         roles = res.context['table'].data
         self.assertCountEqual(roles, [])
+
+
+def _deny_create_role(actions, request, target=None, **kwargs):
+    return ('identity', 'identity:create_role') not in actions
+
+
+class CreateRoleURLPolicyTests(test.TestCase):
+    """The create URL is refused when its policy rule is."""
+
+    @override_settings(POLICY_CHECK_FUNCTION=_deny_create_role)
+    def test_create_url_refused_without_the_rule(self):
+        res = self.client.get(ROLES_CREATE_URL)
+        self.assertEqual(403, res.status_code)
+
+    @override_settings(POLICY_CHECK_FUNCTION=lambda *a, **k: True)
+    def test_create_url_allowed_with_the_rule(self):
+        res = self.client.get(ROLES_CREATE_URL)
+        self.assertEqual(200, res.status_code)

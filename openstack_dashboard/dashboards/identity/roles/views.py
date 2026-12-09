@@ -116,3 +116,11 @@ class CreateView(forms.ModalFormView):
     submit_url = reverse_lazy("horizon:identity:roles:create")
     success_url = reverse_lazy('horizon:identity:roles:index')
     page_title = _("Create Role")
+    policy_rules = (("identity", "identity:create_role"),)
+
+    def dispatch(self, request, *args, **kwargs):
+        # Gate the URL on the rule the Create Role link is gated on, for
+        # the same reason as the other identity create forms.
+        if not policy.check(self.policy_rules, request):
+            raise exceptions.NotAuthorized
+        return super().dispatch(request, *args, **kwargs)

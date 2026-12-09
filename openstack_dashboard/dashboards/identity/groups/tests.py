@@ -14,6 +14,7 @@
 
 from unittest import mock
 
+from django.test.utils import override_settings
 from django.urls import reverse
 
 from openstack_dashboard import api
@@ -317,3 +318,25 @@ class GroupsViewTests(test.BaseAdminViewTests):
         self.assertTemplateUsed(res, constants.GROUPS_INDEX_VIEW_TEMPLATE)
         groups = res.context['table'].data
         self.assertCountEqual(groups, [])
+
+
+def _deny_create_group(actions, request, target=None, **kwargs):
+    return ('identity', 'identity:create_group') not in actions
+
+
+class CreateGroupURLPolicyTests(test.TestCase):
+    """The create URL is refused when its policy rule is.
+
+    Reaching it by hand opened the form and let it be submitted, and only
+    keystone refused the create.
+    """
+
+    @override_settings(POLICY_CHECK_FUNCTION=_deny_create_group)
+    def test_create_url_refused_without_the_rule(self):
+        res = self.client.get(GROUP_CREATE_URL)
+        self.assertEqual(403, res.status_code)
+
+    @override_settings(POLICY_CHECK_FUNCTION=lambda *a, **k: True)
+    def test_create_url_allowed_with_the_rule(self):
+        res = self.client.get(GROUP_CREATE_URL)
+        self.assertEqual(200, res.status_code)

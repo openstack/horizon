@@ -1,0 +1,17 @@
+---
+features:
+  - |
+    The Identity panels now work for a domain scoped session, so a Keystone
+    domain manager can administer its own domain. Users, Projects, Groups,
+    Roles and Domains list the contents of the token's domain, and the
+    create and edit actions are offered when the Keystone policy allows
+    them rather than only to a cloud admin. A domain scoped token that
+    carries no service catalog is supported.
+upgrade:
+  - |
+    Serving the domain manager persona requires
+    ``OPENSTACK_KEYSTONE_MULTIDOMAIN_SUPPORT = True`` and
+    ``OPENSTACK_KEYSTONE_PREFER_DOMAIN_TOKEN = True``, and a session
+    backend other than signed cookies, because the domain scoped token has
+    to fit in the session. Deployments that leave these at their defaults
+    are unaffected.

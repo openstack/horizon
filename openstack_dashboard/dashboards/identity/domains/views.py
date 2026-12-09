@@ -66,6 +66,15 @@ class IndexView(tables.DataTableView):
 
 class CreateDomainView(workflows.WorkflowView):
     workflow_class = project_workflows.CreateDomain
+    policy_rules = (("identity", "identity:create_domain"),)
+
+    def dispatch(self, request, *args, **kwargs):
+        # Gate the URL on the rule the Create Domain link is gated on.
+        # Without it the form opened and could be submitted, and only
+        # keystone refused the create.
+        if not policy.check(self.policy_rules, request):
+            raise exceptions.NotAuthorized
+        return super().dispatch(request, *args, **kwargs)
 
 
 class UpdateDomainView(workflows.WorkflowView):
