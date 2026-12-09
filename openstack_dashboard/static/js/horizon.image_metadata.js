@@ -20,9 +20,21 @@
       this.metadefs_init();
       this.namespaces_init();
       this.properties_init();
+      this.multiselect_init();
       this.objects_init();
       this.custom_init();
       this.filter_init();
+      this.form_init();
+    }
+
+    form_init() {
+      const form = this.root.closest('form');
+      form.addEventListener("submit", () => {
+        // Because disabled <select>s are submitted, we have to remove them.
+        for (let element of form.querySelectorAll('.metadata-used select')) {
+          element.remove();
+        }
+      });
     }
 
     filter_init() {
@@ -79,7 +91,7 @@
     filter_properties_update(element) {
       const value = element.value.toLowerCase();
       const container = this.root.querySelector('ul.metadata-properties');
-      const elements = container.querySelectorAll('li');
+      const elements = container.querySelectorAll(':scope > li');
       this.filter_update(elements, value);
     }
 
@@ -114,17 +126,111 @@
     }
 
     properties_init() {
-      const properties = this.root.querySelectorAll('ul.metadata-properties li');
+      const properties = this.root.querySelectorAll(
+        'ul.metadata-properties > li');
       for (let el of properties) {
         const element = el; // copy the value from the closure
         const button = element.querySelector('a.btn');
-        button.onclick = () => this.property_remove(element);
+        if (button) {
+          button.onclick = () => this.property_remove(element);
+        }
+        element.onclick = () => this.property_click(element);
       }
+    }
+
+    property_click(element) {
+      this.select_item(element);
+      this.show_description(element);
     }
 
     properties_update() {
       /* Rename forms and update the management form for the formset. */
 
+    }
+
+    multiselect_init() {
+      /* Wire the array metadata panel to its hidden multiple select. */
+
+      const widgets = this.root.querySelectorAll('.metadata-multi-widget');
+      for (let widget of widgets) {
+        if (widget.dataset.initialized === 'initialized') {
+          continue;
+        }
+        const select = widget.querySelector('select.metadata-multi');
+        const values = widget.querySelector('.metadata-multi-values');
+        const toggle = widget.querySelector('.metadata-multi-toggle');
+        const chevron = widget.querySelector('.metadata-multi-chevron');
+        const options = Array.from(
+          widget.querySelectorAll('.metadata-multi-options li'));
+        const setOpen = (open) => {
+          widget.classList.toggle('metadata-multi-open', open);
+          if (chevron) {
+            chevron.classList.toggle('fa-chevron-down', open);
+            chevron.classList.toggle('fa-chevron-right', !open);
+          }
+        };
+        if (toggle) {
+          toggle.onclick = () => setOpen(
+            !widget.classList.contains('metadata-multi-open'));
+        }
+        const update = () => {
+          const selected = new Set(
+            Array.from(select.selectedOptions).map((option) => option.value));
+          if (selected.size === 0) {
+            setOpen(true);
+          }
+          values.replaceChildren();
+          if (selected.size === 0) {
+            const empty = document.createElement('span');
+            empty.className = 'text-muted metadata-multi-empty';
+            empty.textContent = widget.dataset.emptyLabel;
+            values.appendChild(empty);
+          }
+          for (const option of options) {
+            const isSelected = selected.has(option.dataset.value);
+            option.classList.toggle(
+              'metadata-multi-option-selected', isSelected);
+            if (!isSelected) {
+              continue;
+            }
+            const value = document.createElement('span');
+            value.className = 'label label-default metadata-multi-value';
+            value.dataset.value = option.dataset.value;
+            value.appendChild(
+              document.createTextNode(option.dataset.value + ' '));
+            const icon = document.createElement('span');
+            icon.className = 'fa fa-times';
+            value.appendChild(icon);
+            value.onclick = () => {
+              if (select.disabled) {
+                return;
+              }
+              const target = Array.from(select.options).find(
+                (opt) => opt.value === option.dataset.value);
+              if (target) {
+                target.selected = false;
+              }
+              update();
+            };
+            values.appendChild(value);
+          }
+        };
+        for (const option of options) {
+          option.onclick = () => {
+            if (select.disabled) {
+              return;
+            }
+            const target = Array.from(select.options).find(
+              (opt) => opt.value === option.dataset.value);
+            if (target) {
+              target.selected = true;
+            }
+            update();
+          };
+        }
+        update();
+        widget.dataset.initialized = 'initialized';
+      }
     }
 
     property_remove(element) {
@@ -197,7 +303,8 @@
     }
 
     select_item(element) {
-      this.root.querySelectorAll('ul.metadata-metadefs li').forEach(
+      this.root.querySelectorAll(
+        'ul.metadata-metadefs li, ul.metadata-properties > li').forEach(
         (el) => el.classList.remove('active'));
       element.classList.add('active');
     }

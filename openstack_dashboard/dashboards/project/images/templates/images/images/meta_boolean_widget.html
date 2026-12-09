@@ -1,19 +1,26 @@
 {% extends "project/images/images/meta_plain_widget.html" %}
+{% load i18n %}
 
 {% block formfield %}
-  <input
-    class="form-control"
+  <select
     name="{{ name }}"
-    type="checkbox"
+    class="form-control"
     id="{{ id }}"
-    {% if value %}
-    checked="checked"
-    {% endif %}
-    {% if disabled %}
+    {% if disabled or readonly %}
     disabled="disabled"
     {% endif %}
-    {% if readonly %}
-    readonly="readonly"
-    {% endif %}
-  >
+   >
+     <option
+       value="true"
+       {% if value == 'true' %}
+       selected="selected"
+       {% endif %}
+     >{% translate "true" %}</option>
+     <option
+       value="false"
+       {% if value != 'true' %}
+       selected="selected"
+       {% endif %}
+     >{% translate "false" %}</option>
+  </select>
 {% endblock %}

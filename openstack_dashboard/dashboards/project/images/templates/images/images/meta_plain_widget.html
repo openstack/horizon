@@ -1,8 +1,11 @@
 <li
   class="list-group-item dark-stripe{% if disabled %} metadata-used{% endif %}"
   data-name="{{ name }}"
+  data-title="{{ info.title|default:name }}"
+  data-description="{{ info.description|default:'' }}"
 >
   <div class="metadata-tree-item">
+    {% block metadata_item %}
     <div class="input-group input-group-sm">
       <span class="input-group-addon" title="{{ name }}">{{ name }}</span>
       {% block formfield %}
@@ -20,12 +23,15 @@
         {% endif %}
       >
       {% endblock %}
+      {% if not readonly %}
       <div class="input-group-btn">
         <a class="btn btn-default">
           <span class="fa fa-minus"></span>
         </a>
       </div>
+      {% endif %}
     </div>
     <div class="label label-info">{{ breadcrumb }}</div>
+    {% endblock %}
   </div>
 </li>

@@ -77,12 +77,13 @@
               </div>
             </div>
           </li>
-            {% for name, property in namespace.properties.items %}
-            <li class="list-group-item light-stripe level-1 metadata-property metadata-collapsed" data-name="{{ name }}" data-description="{{ property.description }}" data-title="{{ property.title }}" data-parentnamespace="{{ namespace.namespace }}">
+            {% for child in namespace.children %}
+              {% if child.kind == 'property' %}
+              <li class="list-group-item light-stripe level-1 metadata-property metadata-collapsed" data-name="{{ child.name }}" data-description="{{ child.property.description }}" data-title="{{ child.property.title }}" data-parentnamespace="{{ namespace.namespace }}">
                 <div class="clearfix">
                   <div class="pull-left">
                   <span class="leaf">
-                      {{ property.title }}
+                      {{ child.property.title }}
                   </span>
                   </div>
                   <div class="pull-right">
@@ -92,20 +93,19 @@
                   </div>
                 </div>
               </li>
-            {% endfor %}
-            {% for obj in namespace.objects %}
-            <li class="list-group-item list-group-item-action level-1 metadata-object metadata-collapsed" data-parentnamespace="{{ namespace.namespace }}" data-description="{{ obj.description }}" data-name="{{ obj.name }}" data-title="{{ obj.name }}">
+              {% else %}
+              <li class="list-group-item list-group-item-action level-1 metadata-object metadata-collapsed" data-parentnamespace="{{ namespace.namespace }}" data-description="{{ child.object.description }}" data-name="{{ child.object.name }}" data-title="{{ child.object.name }}">
                 <div class="clearfix">
                   <div class="pull-left">
-                      <span class="fa fa-chevron-right"></span> {{ obj.name }}
+                      <span class="fa fa-chevron-right"></span> {{ child.object.name }}
                   </div>
                   <div class="pull-right">
                     <a class="btn btn-primary btn-xs"><span class="fa fa-plus"></span></a>
                   </div>
                 </div>
               </li>
-                  {% for name, property in obj.properties.items %}
-                    <li class="list-group-item light-stripe level-2 metadata-property metadata-collapsed metadata-objcollapsed" data-name="{{ name }}" data-description="{{ property.description }}" data-title="{{ property.title }}" data-parentnamespace="{{ namespace.namespace }}" data-parentobject="{{ obj.name }}">
+                  {% for name, property in child.object.properties.items %}
+                    <li class="list-group-item light-stripe level-2 metadata-property metadata-collapsed metadata-objcollapsed" data-name="{{ name }}" data-description="{{ property.description }}" data-title="{{ property.title }}" data-parentnamespace="{{ namespace.namespace }}" data-parentobject="{{ child.object.name }}">
                         <div class="clearfix">
                           <div class="pull-left">
                           <span class="leaf">
@@ -120,6 +120,7 @@
                         </div>
                       </li>
                   {% endfor %}
+              {% endif %}
             {% endfor %}
           {% endfor %}
           {% if not namespaces %}
@@ -191,6 +192,58 @@
     }
     div.metadata-tree li.metadata-filtered {
         display: none;
+    }
+    div.metadata-tree .metadata-tree-item .input-group {
+        width: 100%;
+    }
+    div.metadata-tree .metadata-multi-widget .panel-heading,
+    div.metadata-tree .metadata-multi-widget .panel-footer {
+        padding: 5px 10px;
+    }
+    div.metadata-tree .metadata-multi-widget .panel-heading > div {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+    }
+    div.metadata-tree .metadata-multi-widget .metadata-multi-toggle {
+        display: flex;
+        align-items: center;
+        min-width: 0;
+        cursor: pointer;
+    }
+    div.metadata-tree .metadata-multi-widget .metadata-multi-chevron {
+        margin-right: 0.25em;
+    }
+    div.metadata-tree .metadata-multi-widget:not(.metadata-multi-open) .metadata-multi-options,
+    div.metadata-tree .metadata-multi-widget:not(.metadata-multi-open) .panel-footer {
+        display: none;
+    }
+    div.metadata-tree .metadata-multi-widget .metadata-tree-item-label {
+        max-width: calc(100% - 3em);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    div.metadata-tree .metadata-multi-widget .panel-body {
+        min-height: 34px;
+    }
+    div.metadata-tree .metadata-multi-widget .metadata-multi-value {
+        cursor: pointer;
+    }
+    div.metadata-tree .metadata-multi-widget .metadata-multi-options {
+        max-height: 180px;
+        overflow-y: auto;
+    }
+    div.metadata-tree .metadata-multi-widget .metadata-multi-options li {
+        cursor: pointer;
+    }
+    div.metadata-tree .metadata-multi-widget .metadata-multi-option-selected {
+        display: none;
+    }
+    div.metadata-tree .metadata-multi-widget .metadata-operator {
+        display: inline-block;
+        width: auto;
+        min-width: 6em;
     }
 </style>
 {% endblock %}

@@ -1,0 +1,83 @@
+{% extends "project/images/images/meta_plain_widget.html" %}
+{% load i18n %}
+
+{% block metadata_item %}
+  <div class="panel panel-default multiselect metadata-multi-widget{% if not value %} metadata-multi-open{% endif %}"
+       data-empty-label="{% translate "No values selected" %}">
+    <div class="panel-heading">
+      <div class="clearfix">
+        <span class="metadata-multi-toggle">
+          <span class="fa metadata-multi-chevron {% if value %}fa-chevron-right{% else %}fa-chevron-down{% endif %}"></span>
+          <span class="metadata-tree-item-label" title="{{ name }}">{{ name }}</span>
+        </span>
+        {% if not readonly %}
+        <a class="btn btn-xs btn-default pull-right metadata-multi-remove">
+          <span class="fa fa-minus"></span>
+        </a>
+        {% endif %}
+      </div>
+    </div>
+    <div class="panel-body values metadata-multi-values">
+      {% for choice in value %}
+        <span class="label label-default metadata-multi-value" data-value="{{ choice }}">
+          {{ choice }} <span class="fa fa-times"></span>
+        </span>
+      {% empty %}
+        <span class="text-muted metadata-multi-empty">{% translate "No values selected" %}</span>
+      {% endfor %}
+    </div>
+    <ul class="list-group options metadata-multi-options">
+      {% for choice in choices %}
+        <li
+          class="list-group-item{% if choice in value %} metadata-multi-option-selected{% endif %}"
+          data-value="{{ choice }}"
+        >{{ choice }}</li>
+      {% endfor %}
+    </ul>
+    <div class="panel-footer">
+      <div class="form-inline clearfix">
+        <div class="form-group pull-right">
+          <label for="{{ id }}_operator">{% translate "Operator" %}</label>
+          <select
+            name="{{ operator_name }}"
+            class="form-control input-sm metadata-operator"
+            id="{{ id }}_operator"
+            aria-label="{% translate "Operator" %}"
+            {% if disabled or readonly %}
+            disabled="disabled"
+            {% endif %}
+           >
+           {% for option in operators %}
+             <option
+               value="{{ option }}"
+               {% if option == operator %}
+               selected="selected"
+               {% endif %}
+             >{{ option }}</option>
+           {% endfor %}
+          </select>
+        </div>
+      </div>
+    </div>
+    <select
+      name="{{ name }}"
+      class="metadata-multi"
+      id="{{ id }}"
+      multiple="multiple"
+      hidden
+      {% if disabled or readonly %}
+      disabled="disabled"
+      {% endif %}
+     >
+     {% for choice in choices %}
+       <option
+         value="{{ choice }}"
+         {% if choice in value %}
+         selected="selected"
+         {% endif %}
+       >{{ choice }}</option>
+     {% endfor %}
+    </select>
+  </div>
+  <div class="label label-info">{{ breadcrumb }}</div>
+{% endblock %}
