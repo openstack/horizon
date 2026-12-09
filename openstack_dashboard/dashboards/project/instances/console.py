@@ -16,7 +16,7 @@ import logging
 
 from django.utils.http import urlencode
 from django.utils.translation import gettext_lazy as _
-from novaclient import exceptions as nova_exception
+from openstack import exceptions as sdk_exceptions
 
 from horizon import exceptions
 
@@ -42,18 +42,15 @@ def get_console(request, console_type, instance):
             msg = _('Console type "%s" not supported.') % console_type
             raise exceptions.NotAvailable(msg)
 
-    # Ugly workaround due novaclient API change from 2.17 to 2.18.
-    try:
-        httpnotimplemented = nova_exception.HttpNotImplemented
-    except AttributeError:
-        httpnotimplemented = nova_exception.HTTPNotImplemented
-
     for con_type, api_call in check_consoles.items():
         try:
             console = api_call(request, instance.id)
-        # If not supported, don't log it to avoid lot of errors in case
-        # of AUTO.
-        except httpnotimplemented:
+        except sdk_exceptions.HttpException as exc:
+            # Nova answers a console type the driver does not offer with a
+            # 400, and a driver that does not implement consoles at all with
+            # a 501. Don't log those to avoid lot of errors in case of AUTO.
+            if exc.status_code not in (400, 501):
+                LOG.debug('Console not available', exc_info=True)
             continue
         except Exception:
             LOG.debug('Console not available', exc_info=True)
