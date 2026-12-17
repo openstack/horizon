@@ -17,11 +17,11 @@ msgid ""
 msgstr ""
 "Project-Id-Version: horizon VERSION\n"
 "Report-Msgid-Bugs-To: https://bugs.launchpad.net/openstack-i18n/\n"
-"POT-Creation-Date: 2026-11-13 22:30+0000\n"
+"POT-Creation-Date: 2026-12-09 14:18+0000\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
-"PO-Revision-Date: 2026-10-14 12:33+0000\n"
+"PO-Revision-Date: 2026-12-16 12:14+0000\n"
 "Last-Translator: Andi Chandler <andi@gowling.com>\n"
 "Language-Team: English (United Kingdom)\n"
 "Language: en_GB\n"
@@ -4345,6 +4345,9 @@ msgstr "Metadata Definitions"
 msgid "Metadata Items"
 msgstr "Metadata Items"
 
+msgid "Metadata was successfully updated."
+msgstr "Metadata was successfully updated."
+
 msgid "Method"
 msgstr "Method"
 
@@ -4828,6 +4831,9 @@ msgstr "No users."
 msgid "No valid group type"
 msgstr "No valid group type"
 
+msgid "No values selected"
+msgstr "No values selected"
+
 msgid "No volume type"
 msgstr "No volume type"
 
@@ -4969,6 +4975,9 @@ msgstr "OpenStack RC File"
 
 msgid "OpenStack clouds.yaml File"
 msgstr "OpenStack clouds.yaml File"
+
+msgid "Operator"
+msgstr "Operator"
 
 msgid "Optionally, you may choose to create a new volume."
 msgstr "Optionally, you may choose to create a new volume."
@@ -9329,6 +9338,9 @@ msgstr "e.g. Yes / No"
 msgid "e.g. Yes/No"
 msgstr "e.g. Yes/No"
 
+msgid "false"
+msgstr "false"
+
 msgid "floating_ip_id"
 msgstr "floating_ip_id"
 
@@ -9372,6 +9384,9 @@ msgstr "pCPUs used"
 
 msgid "system scope"
 msgstr "system scope"
+
+msgid "true"
+msgstr "true"
 
 msgid "undefined"
 msgstr "undefined"
