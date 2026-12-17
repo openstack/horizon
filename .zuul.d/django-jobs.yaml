@@ -24,6 +24,7 @@
 - job:
     name: horizon-tox-python3-django42
     parent: horizon-tox-python3-django
+    nodeset: debian-trixie-8GB
     vars:
       django_version: '>=4.2,<4.3'
       # NOTE(tkajinam): Django 4.2 is not compatible with Python 3.14 so

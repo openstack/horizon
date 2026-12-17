@@ -15,6 +15,10 @@
     pre-run: playbooks/horizon-selenium-headless/pre.yaml
     vars:
       tox_envlist: selenium-headless
+      # This job pins Debian 13 for Firefox ESR, while the parent
+      # openstack-tox-py314 job runs on Ubuntu Resolute without pyenv on
+      # master. Use pyenv to install Python 3.14 on Debian 13.
+      python_use_pyenv: true
 
 - job:
     # Security testing for known issues
