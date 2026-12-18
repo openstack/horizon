@@ -1416,6 +1416,22 @@ class NeutronApiTests(test.APIMockTestCase):
         network_client.ports.assert_called_once_with(project_id=project_id)
         network_client.trunks.assert_called_once_with(project_id=project_id)
 
+    def test_port_allowed_address_pairs_with_optional_mac(self):
+        port = api.neutron.Port({
+            'id': 'port-id',
+            'allowed_address_pairs': [
+                {'ip_address': '192.0.2.10'},
+                {'ip_address': '192.0.2.10',
+                 'mac_address': 'fa:16:3e:00:00:01'},
+            ],
+        })
+
+        pairs = port.allowed_address_pairs
+        self.assertEqual('192.0.2.10', pairs[0].id)
+        self.assertEqual('192.0.2.10:fa-16-3e-00-00-01', pairs[1].id)
+        self.assertNotEqual(pairs[0].id, pairs[1].id)
+        self.assertEqual({'ip_address': '192.0.2.10'}, pairs[0].to_dict())
+
     @mock.patch.object(api.neutron, 'networkclient')
     def test_port_get(self, mock_networkclient):
         port = self.api_ports_sdk[0]
